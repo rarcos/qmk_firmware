@@ -384,39 +384,46 @@ static void update_pwm_channels(PWMDriver *pwmp) {
 #    endif // SHARED_MATRIX
     }
     bool enable_pwm_output = false;
+#    if defined(SN32F2XX_PWM_RESTART_PER_ROW) && (SN32F2XX_PWM_CONTROL == HARDWARE_PWM)
+    // Stop the timer while the new duty cycles are loaded, so this row never shows the previous row's values.
+    SN32_CT_PWM_SET(pwmp, config.TMRCTRL, CT16_CEN_DIS);
+#    endif
     for (uint8_t current_key_col = 0; current_key_col < SN32F2XX_RGB_MATRIX_COLS; current_key_col++) {
         uint8_t led_index = g_led_config.matrix_co[current_key_row][current_key_col];
+        // Matrix positions without an LED (NO_LED) must stay dark, not index past led_state[].
+        static const RGB led_off = {0, 0, 0};
+        const RGB       *led     = led_index < SN32F2XX_LED_COUNT ? &led_state[led_index] : &led_off;
 #    if (SN32F2XX_PWM_CONTROL == SOFTWARE_PWM)
         if (led_index >= SN32F2XX_LED_COUNT) continue;
 #    endif // SN32F2XX_PWM_CONTROL
         // Check if we need to enable RGB output
-        if (led_state[led_index].b > 0) enable_pwm_output |= true;
-        if (led_state[led_index].g > 0) enable_pwm_output |= true;
-        if (led_state[led_index].r > 0) enable_pwm_output |= true;
+        if ((*led).b > 0) enable_pwm_output |= true;
+        if ((*led).g > 0) enable_pwm_output |= true;
+        if ((*led).r > 0) enable_pwm_output |= true;
         // Update matching RGB channel PWM configuration
 #    if (SN32F2XX_PWM_CONTROL == HARDWARE_PWM)
         switch (current_row % SN32F2XX_RGB_MATRIX_ROW_CHANNELS) {
             case 0:
-                pwmEnableChannel(pwmp, chan_col_order[current_key_col], led_state[led_index].b);
+                pwmEnableChannel(pwmp, chan_col_order[current_key_col], (*led).b);
                 break;
             case 1:
-                pwmEnableChannel(pwmp, chan_col_order[current_key_col], led_state[led_index].g);
+                pwmEnableChannel(pwmp, chan_col_order[current_key_col], (*led).g);
                 break;
             case 2:
-                pwmEnableChannel(pwmp, chan_col_order[current_key_col], led_state[led_index].r);
+                pwmEnableChannel(pwmp, chan_col_order[current_key_col], (*led).r);
                 break;
             default:;
         }
 #    elif (SN32F2XX_PWM_CONTROL == SOFTWARE_PWM)
         switch (current_row % SN32F2XX_RGB_MATRIX_ROW_CHANNELS) {
             case 0:
-                led_duty_cycle[current_key_col] = led_state[led_index].r;
+                led_duty_cycle[current_key_col] = (*led).r;
                 break;
             case 1:
-                led_duty_cycle[current_key_col] = led_state[led_index].b;
+                led_duty_cycle[current_key_col] = (*led).b;
                 break;
             case 2:
-                led_duty_cycle[current_key_col] = led_state[led_index].g;
+                led_duty_cycle[current_key_col] = (*led).g;
                 break;
             default:;
         }
@@ -430,6 +437,13 @@ static void update_pwm_channels(PWMDriver *pwmp) {
         gpio_write_pin_low(led_row_pins[current_row]);
 #    endif
     }
+#    if defined(SN32F2XX_PWM_RESTART_PER_ROW) && (SN32F2XX_PWM_CONTROL == HARDWARE_PWM)
+    // Start a fresh PWM period from zero with the values just loaded (as the stock firmware does).
+    SN32_CT_PWM_SET(pwmp, config.TMRCTRL, mskCT16_CRST);
+    while (SN32_CT_PWM_GET(pwmp, config.TMRCTRL) & mskCT16_CRST)
+        ;
+    SN32_CT_PWM_OR(pwmp, config.TMRCTRL, mskCT16_CEN_EN);
+#    endif
 }
 #elif (SN32F2XX_PWM_DIRECTION == ROW2COL)
 
@@ -566,7 +580,9 @@ static void rgb_callback(PWMDriver *pwmp) {
     if (EFLD1.state != FLASH_PGM) update_pwm_channels(pwmp);
     chSysLockFromISR();
     // Advance the timer to just before the wrap-around, that will start a new PWM cycle
+#if !defined(SN32F2XX_PWM_RESTART_PER_ROW)
     pwm_lld_change_counter(pwmp, UINT16_MAX);
+#endif
     // Enable the interrupt
     pwmEnablePeriodicNotificationI(pwmp);
     chSysUnlockFromISR();
