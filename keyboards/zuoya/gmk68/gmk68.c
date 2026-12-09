@@ -46,3 +46,20 @@ void bootloader_jump(void) {
 void mcu_reset(void) {
     platform_reset();
 }
+
+/* The matrix's settle time after each column. QMK's default uses wait_us(),
+ * which on ChibiOS counts DWT cycles, and the DWT counter only runs while
+ * DEMCR.TRCENA is set. Anything that clears it leaves the scan stuck in its
+ * next wait, a keyboard that types nothing while USB stays up: pyOCD does
+ * exactly that when it detaches from a running core (it writes DEMCR = 0).
+ * This counts instructions instead, sized for the highest core clock, so it
+ * lasts at least MATRIX_IO_DELAY microseconds at any clock and does not
+ * depend on debug hardware. */
+#ifndef MATRIX_IO_DELAY
+#    define MATRIX_IO_DELAY 30
+#endif
+void matrix_io_delay(void) {
+    for (uint32_t us = 0; us < MATRIX_IO_DELAY; us++) {
+        wait_cpuclock(CPU_CLOCK / 1000000U);
+    }
+}
