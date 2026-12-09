@@ -8,7 +8,8 @@ A 65% (68-key) hot-swap keyboard with USB, Bluetooth and 2.4 GHz, built on the I
 
 > **Status: not tested on hardware yet.** This builds on an experimental ChibiOS port for the ING916
 > ([chibios-ing916](https://github.com/rarcos/chibios-ing916)), which has not run on a keyboard either.
-> Don't flash it before you have a tested way to recover the keyboard: see
+> Before flashing it, set up the recovery path and take a backup: the chip's ROM loader plus SWD, with a Raspberry Pi Pico
+> as the probe. It was tested on a GMK68: whole flash backed up, firmware rewritten over SWD, keyboard booted. See
 > [gmk68flash's RECOVERY.md](https://github.com/rarcos/gmk68flash/blob/main/RECOVERY.md).
 
 What works, on paper: the key matrix over USB (6KRO and NKRO, media keys) and EEPROM emulated in flash.
@@ -45,7 +46,8 @@ The bootloader is the keyboard's own (36b0:33ff, at 0x02078000), not a QMK one. 
 
 If the firmware crashes (fault, assertion or halt), it jumps to the bootloader by itself.
 
-If the firmware doesn't start at all, use the chip's ROM loader: [RECOVERY.md](https://github.com/rarcos/gmk68flash/blob/main/RECOVERY.md).
+If the firmware doesn't start at all, hold the GPIO0 strap, tap the RS (reset) pad to enter the chip's ROM loader, and restore your
+backup over SWD with `swd_flash.py restore`: see [RECOVERY.md](https://github.com/rarcos/gmk68flash/blob/main/RECOVERY.md).
 
 ## Notes
 
@@ -55,6 +57,6 @@ If the firmware doesn't start at all, use the chip's ROM loader: [RECOVERY.md](h
 * **EEPROM:** wear-leveling in the last 4 sectors of the stock settings area (0x02073000-0x02076FFF). The stock
   firmware keeps its own settings in that area, so after going back to it you may need its factory reset.
 * **USB ID:** the same as the stock firmware's (36b0:3057).
-* **Boot strap:** the chip's ROM loader strap pins GPIO0 and GPIO15 are matrix columns (under 4/R/F/C and
-  Backspace/\\/Enter/Right Shift). Holding them high at power-up enters the ROM loader. QMK drives them low
-  while scanning, which does not affect this.
+* **Boot strap and SWD:** the ROM loader strap GPIO0 and the SWD pins GPIO3 (SWCLK) and GPIO4 (SWDIO) are matrix
+  columns (under 4/R/F/C, Up/Down and Left). Holding GPIO0 high while the chip leaves reset enters the ROM loader,
+  whatever QMK does. While QMK runs, GPIO3/4 are matrix pins, so SWD only works from the ROM loader.
