@@ -12,8 +12,9 @@ A 65% (68-key) hot-swap keyboard with USB, Bluetooth and 2.4 GHz, built on the I
 > Before flashing it, set up the recovery path and take a backup: the chip's ROM loader plus SWD, with a Raspberry Pi Pico
 > as the probe. See [gmk68flash's RECOVERY.md](https://github.com/rarcos/gmk68flash/blob/main/RECOVERY.md).
 
-Tested: the key matrix over USB, `QK_BOOT` into the vendor bootloader, and flashing QMK through that bootloader with
-gmk68flash. Written but not checked yet: NKRO, media keys, EEPROM emulated in flash, bootmagic.
+Tested: the key matrix over USB, `QK_BOOT` into the vendor bootloader, flashing QMK through that bootloader with
+gmk68flash, and EEPROM emulated in flash (settings kept across a power cycle). Written but not checked yet: NKRO, media
+keys, bootmagic.
 Not supported: RGB lighting, Bluetooth, 2.4 GHz, battery, sleep.
 
 Make example for this keyboard (after setting up your build environment):
