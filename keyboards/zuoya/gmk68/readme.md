@@ -13,8 +13,9 @@ A 65% (68-key) hot-swap keyboard with USB, Bluetooth and 2.4 GHz, built on the I
 > as the probe. See [gmk68flash's RECOVERY.md](https://github.com/rarcos/gmk68flash/blob/main/RECOVERY.md).
 
 Tested: the key matrix over USB, `QK_BOOT` into the vendor bootloader, flashing QMK through that bootloader with
-gmk68flash, and EEPROM emulated in flash (settings kept across a power cycle), NKRO (11 keys at once), and the media
-keys (volume, mute, play/pause, next, previous). Written but not checked yet: bootmagic.
+gmk68flash, and EEPROM emulated in flash (settings kept across a power cycle), NKRO (11 keys at once), the media keys
+(volume, mute, play/pause, next, previous), and bootmagic (Esc held at power-up clears the settings and enters the
+bootloader).
 Not supported: RGB lighting, Bluetooth, 2.4 GHz, battery, sleep.
 
 Make example for this keyboard (after setting up your build environment):
@@ -40,7 +41,8 @@ Start with our [Complete Newbs Guide](https://docs.qmk.fm/#/newbs).
 
 Enter the bootloader in 2 ways:
 
-* **Bootmagic reset**: Hold down Esc (the top left key) and plug in the keyboard
+* **Bootmagic reset**: Hold down Esc (the top left key) and plug in the keyboard. This also clears the saved settings
+  (NKRO choice)
 * **Keycode in layout**: Press the key mapped to `QK_BOOT`: Fn + \\ in the default keymap
 
 The bootloader is the keyboard's own (36b0:33ff, at 0x02078000), not a QMK one. QMK replaces only the app at
