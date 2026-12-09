@@ -878,6 +878,46 @@ ifneq ($(findstring AT32F415, $(MCU)),)
   AT32_BOOTLOADER_ADDRESS ?= 0x1FFFAC00
 endif
 
+ifneq ($(findstring ING916, $(MCU)),)
+  # Cortex version
+  MCU = cortex-m4
+
+  # ARM version, CORTEX-M0/M1 are 6, CORTEX-M3/M4/M7 are 7
+  ARMV = 7
+
+  ## chip/board settings
+  # INGCHIPS ING916 (ING9168x). The ChibiOS port is not part of ChibiOS or
+  # ChibiOS-Contrib: it is the lib/chibios-ing916 submodule. The app runs on
+  # top of the INGCHIPS platform binary already in flash (noos_mini v2.3.39),
+  # which starts it, so the startup code and linker script come from the port.
+  CHIBIOS_ING916 ?= $(TOP_DIR)/lib/chibios-ing916
+  ifeq ("$(wildcard $(CHIBIOS_ING916)/os/hal/ports/INGCHIPS/ING916/platform.mk)","")
+    $(error The ING916 ChibiOS port is missing from $(CHIBIOS_ING916): run "git submodule update --init lib/chibios-ing916")
+  endif
+  ING916_PORT = $(CHIBIOS_ING916)
+  MCU_FAMILY = INGCHIPS
+  MCU_SERIES = ING916
+
+  STARTUP_MK = $(CHIBIOS_ING916)/os/common/startup/ARMCMx/compilers/GCC/mk/startup_ing916.mk
+  PLATFORM_MK = $(CHIBIOS_ING916)/os/hal/ports/INGCHIPS/ING916/platform.mk
+
+  # Linker script: the app area of a GMK68 / P75 style flash layout
+  # (0x02027000-0x02068FFF, below the settings and the vendor bootloader)
+  MCU_LDSCRIPT_PATH = $(CHIBIOS_ING916)/os/common/startup/ARMCMx/compilers/GCC/ld
+  MCU_LDSCRIPT ?= ING9168xx_app
+
+  # Startup code to use
+  MCU_STARTUP ?= ing916
+
+  # Board: it should exist either in <keyboard_dir>/boards/ or platforms/chibios/boards/
+  BOARD ?= GENERIC_ING9168XX
+
+  USE_FPU ?= yes
+
+  # The platform's own interrupt handlers run on the main stack too
+  USE_EXCEPTIONS_STACKSIZE ?= 0x600
+endif
+
 ifneq ($(findstring GD32VF103, $(MCU)),)
   # RISC-V
   MCU = risc-v

@@ -1,0 +1,60 @@
+# Zuoya GMK68
+
+A 65% (68-key) hot-swap keyboard with USB, Bluetooth and 2.4 GHz, built on the INGCHIPS ING9168x (sold relabeled as "RDM91683").
+
+* Keyboard Maintainer: [Ricardo Arcos](https://github.com/rarcos)
+* Hardware Supported: Zuoya GMK68, USB ID 36b0:3057
+* Hardware Availability: sold by Zuoya and resellers
+
+> **Status: not tested on hardware yet.** This builds on an experimental ChibiOS port for the ING916
+> ([chibios-ing916](https://github.com/rarcos/chibios-ing916)), which has not run on a keyboard either.
+> Don't flash it before you have a tested way to recover the keyboard: see
+> [gmk68flash's RECOVERY.md](https://github.com/rarcos/gmk68flash/blob/main/RECOVERY.md).
+
+What works, on paper: the key matrix over USB (6KRO and NKRO, media keys) and EEPROM emulated in flash.
+Not supported: RGB lighting, Bluetooth, 2.4 GHz, battery, sleep.
+
+Make example for this keyboard (after setting up your build environment):
+
+    git submodule update --init lib/chibios-ing916
+    make zuoya/gmk68:default
+
+The build writes `zuoya_gmk68_default.bin` (the app image) and `zuoya_gmk68_default_update.bin`
+(the same image with the 128-byte INGCHIPS update header the keyboard's bootloader needs).
+
+Flashing example for this keyboard: put it in its bootloader (see below), then
+
+    gmk68flash.py flash zuoya_gmk68_default_update.bin
+
+[gmk68flash](https://github.com/rarcos/gmk68flash) talks to the keyboard's own USB bootloader (36b0:33ff).
+The vendor updater flashes the same file. QMK's `:flash` target does not support this bootloader.
+
+See the [build environment setup](https://docs.qmk.fm/#/getting_started_build_tools) and the
+[make instructions](https://docs.qmk.fm/#/getting_started_make_guide) for more information. Brand new to QMK?
+Start with our [Complete Newbs Guide](https://docs.qmk.fm/#/newbs).
+
+## Bootloader
+
+Enter the bootloader in 2 ways:
+
+* **Bootmagic reset**: Hold down Esc (the top left key) and plug in the keyboard
+* **Keycode in layout**: Press the key mapped to `QK_BOOT`: Fn + \\ in the default keymap
+
+The bootloader is the keyboard's own (36b0:33ff, at 0x02078000), not a QMK one. QMK replaces only the app at
+0x02027000-0x02068FFF. To go back to the stock firmware, flash a stock update file the same way.
+
+If the firmware crashes (fault, assertion or halt), it jumps to the bootloader by itself.
+
+If the firmware doesn't start at all, use the chip's ROM loader: [RECOVERY.md](https://github.com/rarcos/gmk68flash/blob/main/RECOVERY.md).
+
+## Notes
+
+* **Matrix:** 5 rows × 17 columns: the stock firmware's rows 1-5 and its first 17 columns (its row 0 and 18th column
+  carry no keys on this board). The stock firmware scans with the chip's KEYSCAN block, driving rows high into
+  pulled-down columns, so for QMK the diodes point from rows to columns (`ROW2COL`).
+* **EEPROM:** wear-leveling in the last 4 sectors of the stock settings area (0x02073000-0x02076FFF). The stock
+  firmware keeps its own settings in that area, so after going back to it you may need its factory reset.
+* **USB ID:** the same as the stock firmware's (36b0:3057).
+* **Boot strap:** the chip's ROM loader strap pins GPIO0 and GPIO15 are matrix columns (under 4/R/F/C and
+  Backspace/\\/Enter/Right Shift). Holding them high at power-up enters the ROM loader. QMK drives them low
+  while scanning, which does not affect this.

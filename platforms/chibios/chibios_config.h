@@ -175,6 +175,15 @@
 #    endif
 #endif
 
+#if defined(MCU_INGCHIPS)
+// The INGCHIPS platform binary owns the clock tree and may change the core
+// clock at run time. CPU_CLOCK sizes compile-time busy waits, so it is the
+// highest core clock: the waits are then long enough at any clock. wait_us()
+// counts DWT cycles, which run at the actual core clock, read when it is called.
+#    define CPU_CLOCK ING916_HCLK_MAX
+#    define REALTIME_COUNTER_CLOCK ing916GetHClk()
+#endif
+
 #if defined(MCU_MIMXRT1062)
 #    include "clock_config.h"
 #    define CPU_CLOCK BOARD_BOOTCLOCKRUN_CORE_CLOCK

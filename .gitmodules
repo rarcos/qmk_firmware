@@ -25,3 +25,6 @@
 	path = lib/lvgl
 	url = https://github.com/qmk/lvgl.git
 	branch = release/v8.2
+[submodule "lib/chibios-ing916"]
+	path = lib/chibios-ing916
+	url = https://github.com/rarcos/chibios-ing916.git

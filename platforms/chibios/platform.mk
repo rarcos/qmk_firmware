@@ -48,8 +48,11 @@ else
     endif
 
     # Startup files. Try a few different locations, for compability with old versions and
-    # for things hardware in the contrib repository
-    STARTUP_MK = $(CHIBIOS)/os/common/ports/ARMCMx/compilers/GCC/mk/startup_$(MCU_STARTUP).mk
+    # for things hardware in the contrib repository. A port outside both repositories sets
+    # STARTUP_MK in mcu_selection.mk.
+    ifeq ("$(wildcard $(STARTUP_MK))","")
+        STARTUP_MK = $(CHIBIOS)/os/common/ports/ARMCMx/compilers/GCC/mk/startup_$(MCU_STARTUP).mk
+    endif
     ifeq ("$(wildcard $(STARTUP_MK))","")
         STARTUP_MK = $(CHIBIOS)/os/common/startup/ARMCMx/compilers/GCC/mk/startup_$(MCU_STARTUP).mk
         ifeq ("$(wildcard $(STARTUP_MK))","")
@@ -249,6 +252,9 @@ else ifneq ("$(wildcard $(TOP_DIR)/platforms/chibios/boards/$(BOARD)/ld/$(MCU_LD
     LDSCRIPT = $(TOP_DIR)/platforms/chibios/boards/$(BOARD)/ld/$(MCU_LDSCRIPT).ld
 else ifneq ("$(wildcard $(TOP_DIR)/platforms/chibios/boards/common/ld/$(MCU_LDSCRIPT).ld)","")
     LDSCRIPT = $(TOP_DIR)/platforms/chibios/boards/common/ld/$(MCU_LDSCRIPT).ld
+else ifneq ("$(wildcard $(MCU_LDSCRIPT_PATH)/$(MCU_LDSCRIPT).ld)","")
+    # A port outside ChibiOS and ChibiOS-Contrib sets MCU_LDSCRIPT_PATH in mcu_selection.mk
+    LDSCRIPT = $(MCU_LDSCRIPT_PATH)/$(MCU_LDSCRIPT).ld
 else ifneq ("$(wildcard $(STARTUPLD_CONTRIB)/$(MCU_LDSCRIPT).ld)","")
     LDSCRIPT = $(STARTUPLD_CONTRIB)/$(MCU_LDSCRIPT).ld
     USE_CHIBIOS_CONTRIB = yes
