@@ -6,14 +6,14 @@ A 65% (68-key) hot-swap keyboard with USB, Bluetooth and 2.4 GHz, built on the I
 * Hardware Supported: Zuoya GMK68, USB ID 36b0:3057
 * Hardware Availability: sold by Zuoya and resellers
 
-> **Status: not tested on hardware yet.** This builds on an experimental ChibiOS port for the ING916
-> ([chibios-ing916](https://github.com/rarcos/chibios-ing916)), which has not run on a keyboard either.
+> **Status: experimental.** It runs on a GMK68 (2026-12-09, flashed over SWD): it boots, enumerates as "Zuoya GMK68"
+> and types. It builds on an experimental ChibiOS port for the ING916
+> ([chibios-ing916](https://github.com/rarcos/chibios-ing916)).
 > Before flashing it, set up the recovery path and take a backup: the chip's ROM loader plus SWD, with a Raspberry Pi Pico
-> as the probe. It was tested on a GMK68: whole flash backed up, firmware rewritten over SWD, keyboard booted. See
-> [gmk68flash's RECOVERY.md](https://github.com/rarcos/gmk68flash/blob/main/RECOVERY.md).
+> as the probe. See [gmk68flash's RECOVERY.md](https://github.com/rarcos/gmk68flash/blob/main/RECOVERY.md).
 
-What works, on paper: the key matrix over USB (6KRO and NKRO, media keys) and EEPROM emulated in flash.
-Not supported: RGB lighting, Bluetooth, 2.4 GHz, battery, sleep.
+Tested: the key matrix over USB. Written but not checked yet: NKRO, media keys, EEPROM emulated in flash, and
+flashing through the vendor bootloader. Not supported: RGB lighting, Bluetooth, 2.4 GHz, battery, sleep.
 
 Make example for this keyboard (after setting up your build environment):
 
@@ -60,3 +60,6 @@ backup over SWD with `swd_flash.py restore`: see [RECOVERY.md](https://github.co
 * **Boot strap and SWD:** the ROM loader strap GPIO0 and the SWD pins GPIO3 (SWCLK) and GPIO4 (SWDIO) are matrix
   columns (under 4/R/F/C, Up/Down and Left). Holding GPIO0 high while the chip leaves reset enters the ROM loader,
   whatever QMK does. While QMK runs, GPIO3/4 are matrix pins, so SWD only works from the ROM loader.
+* **Debug build:** `make zuoya/gmk68:swddebug` leaves GPIO3/4 out of the matrix (Up, Down and Left are dead), so SWD works
+  while QMK runs. On a fault, assertion, ChibiOS halt or bootloader request it records the details in `ing916_crash` and
+  stops instead of jumping to the bootloader; gmk68flash's `swd_inspect.py` reads them, with source lines from the ELF.
