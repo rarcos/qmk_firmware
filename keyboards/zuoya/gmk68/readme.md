@@ -13,8 +13,8 @@ A 65% (68-key) hot-swap keyboard with USB, Bluetooth and 2.4 GHz, built on the I
 > as the probe. See [gmk68flash's RECOVERY.md](https://github.com/rarcos/gmk68flash/blob/main/RECOVERY.md).
 
 Tested: the key matrix over USB, `QK_BOOT` into the vendor bootloader, flashing QMK through that bootloader with
-gmk68flash, and EEPROM emulated in flash (settings kept across a power cycle). Written but not checked yet: NKRO, media
-keys, bootmagic.
+gmk68flash, and EEPROM emulated in flash (settings kept across a power cycle), and NKRO (11 keys at once). Written but
+not checked yet: media keys, bootmagic.
 Not supported: RGB lighting, Bluetooth, 2.4 GHz, battery, sleep.
 
 Make example for this keyboard (after setting up your build environment):
@@ -58,6 +58,9 @@ backup over SWD with `swd_flash.py restore`: see [RECOVERY.md](https://github.co
   pulled-down columns, so for QMK the diodes point from rows to columns (`ROW2COL`).
 * **EEPROM:** wear-leveling in the last 4 sectors of the stock settings area (0x02073000-0x02076FFF). The stock
   firmware keeps its own settings in that area, so after going back to it you may need its factory reset.
+* **NKRO:** on by default (`host.default.nkro`); hosts that ask for the boot protocol (BIOS, boot menus) get 6KRO
+  reports. Fn + N (`NK_TOGG`) switches between NKRO and 6KRO; the choice is saved. The default applies when QMK
+  initializes its settings (a new keyboard, or after an EEPROM reset).
 * **USB ID:** the same as the stock firmware's (36b0:3057).
 * **Boot strap and SWD:** the ROM loader strap GPIO0 and the SWD pins GPIO3 (SWCLK) and GPIO4 (SWDIO) are matrix
   columns (under 4/R/F/C, Up/Down and Left). Holding GPIO0 high while the chip leaves reset enters the ROM loader,

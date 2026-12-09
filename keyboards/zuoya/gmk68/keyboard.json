@@ -15,6 +15,11 @@
         "mousekey": true,
         "nkro": true
     },
+    "host": {
+        "default": {
+            "nkro": true
+        }
+    },
     "diode_direction": "ROW2COL",
     "matrix_pins": {
         "rows": [
