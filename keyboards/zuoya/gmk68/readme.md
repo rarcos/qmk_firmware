@@ -13,8 +13,8 @@ A 65% (68-key) hot-swap keyboard with USB, Bluetooth and 2.4 GHz, built on the I
 > as the probe. See [gmk68flash's RECOVERY.md](https://github.com/rarcos/gmk68flash/blob/main/RECOVERY.md).
 
 Tested: the key matrix over USB, `QK_BOOT` into the vendor bootloader, flashing QMK through that bootloader with
-gmk68flash, and EEPROM emulated in flash (settings kept across a power cycle), and NKRO (11 keys at once). Written but
-not checked yet: media keys, bootmagic.
+gmk68flash, and EEPROM emulated in flash (settings kept across a power cycle), NKRO (11 keys at once), and the media
+keys (volume, mute, play/pause, next, previous). Written but not checked yet: bootmagic.
 Not supported: RGB lighting, Bluetooth, 2.4 GHz, battery, sleep.
 
 Make example for this keyboard (after setting up your build environment):
