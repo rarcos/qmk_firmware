@@ -63,3 +63,32 @@ void matrix_io_delay(void) {
         wait_cpuclock(CPU_CLOCK / 1000000U);
     }
 }
+
+/* LED chain power, as the stock firmware drives it: GPIO27 is set at start
+ * and GPIO18 before LED frames; both go low when the lights are off. Data is
+ * on GPIO28 (ws2812.pin, the ING916 vendor driver). The LEDs are powered
+ * while the keyboard is awake and switched off in USB suspend. */
+#define GMK68_LED_PWR_A GP27
+#define GMK68_LED_PWR_B GP18
+
+static void led_power(bool on) {
+    gpio_write_pin(GMK68_LED_PWR_A, on);
+    gpio_write_pin(GMK68_LED_PWR_B, on);
+}
+
+void keyboard_pre_init_kb(void) {
+    gpio_set_pin_output(GMK68_LED_PWR_A);
+    gpio_set_pin_output(GMK68_LED_PWR_B);
+    led_power(true);
+    keyboard_pre_init_user();
+}
+
+void suspend_power_down_kb(void) {
+    suspend_power_down_user();
+    led_power(false);
+}
+
+void suspend_wakeup_init_kb(void) {
+    led_power(true);
+    suspend_wakeup_init_user();
+}
