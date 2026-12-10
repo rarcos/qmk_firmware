@@ -7,6 +7,9 @@
 #include "ing916_rescue.h"
 #include "peripheral_sysctrl.h"
 #include "gmk68_keyscan.h"
+#ifdef GMK68_2P4G_ENABLE
+#    include "gmk68_2p4g.h"
+#endif
 
 /* How far bootloader_jump() got, for a debugger: 1 started, 2 off the bus
  * (PHY off), 3 core reconnected with the PHY still off, 4 jumping. */
@@ -82,6 +85,25 @@ void keyboard_pre_init_kb(void) {
     gpio_set_pin_output(GMK68_LED_PWR_B);
     led_power(true);
     keyboard_pre_init_user();
+}
+
+void keyboard_post_init_kb(void) {
+#ifdef GMK68_2P4G_ENABLE
+    gmk68_2p4g_init();
+#endif
+    keyboard_post_init_user();
+}
+
+bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
+    if (!process_record_user(keycode, record)) {
+        return false;
+    }
+#ifdef GMK68_2P4G_ENABLE
+    if (!gmk68_2p4g_process_record(keycode, record)) {
+        return false;
+    }
+#endif
+    return true;
 }
 
 void suspend_power_down_kb(void) {
@@ -211,10 +233,13 @@ bool rgb_matrix_indicators_kb(void) {
     if (host_keyboard_led_state().caps_lock) {
         set_caps_lock_led();
     }
+#    ifdef GMK68_2P4G_ENABLE
+    gmk68_2p4g_indicators();
+#    endif
     return true;
 }
 
-void housekeeping_task_kb(void) {
+static void caps_lock_off_task(void) {
     /* Lighting off: draw the indicator (all others off), and again every
      * 100 ms, since RGB Matrix flushes a blank frame when it turns off. */
     static bool     shown = false;
@@ -240,3 +265,12 @@ void housekeeping_task_kb(void) {
     last  = timer_read32();
 }
 #endif
+
+void housekeeping_task_kb(void) {
+#ifdef RGB_MATRIX_ENABLE
+    caps_lock_off_task();
+#endif
+#ifdef GMK68_2P4G_ENABLE
+    gmk68_2p4g_task();
+#endif
+}

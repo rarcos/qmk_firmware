@@ -140,9 +140,9 @@ stops the current mode and starts the new one. Mode 1 is Bluetooth (channel 1-3)
 
 ## Open questions
 
-* The header bits' exact meaning, the hop timing (when the keyboard moves to the next frequency) and how often it
-  sends when idle.
-* The HID report format inside the frames (report IDs, keyboard/consumer/NKRO), and what `a1` carries.
+* The stock keyboard's exact hop timing and idle send interval (the driver below polls every 8 ms, from the dongle's
+  45 ms receive timeout and INGCHIPS's examples).
+* What `a1` carries in each direction (VIA over the dongle), and `a8`/`ab`.
 * What the undocumented link-layer flag 0x20 does inside the platform (set by the library's switch to 2.4G).
 * The dongle side of each of these: its firmware isn't decompiled yet.
 
@@ -278,6 +278,79 @@ connected, `02` disconnected) and releases all keys on every interface.
 
 The dongle is now bonded to 0x66418438. The stock firmware would need pairing again (pairing mode on the keyboard,
 then replug the dongle).
+
+## The QMK driver (2026-12-10)
+
+**First test (2026-12-10, `zuoya_gmk68_via_2p4g_bonded_update.bin`):** Fn + R moved typing to the dongle, which
+reconnected with its existing bond (0x66418438) and no pairing; with the USB cable unplugged the keyboard ran on
+battery and kept typing through the dongle.
+
+**Second test (`zuoya_gmk68_via_2p4g_update.bin`, no preset address):** the R key blinked red (no dongle paired);
+holding Fn + R for 3 s and replugging the dongle paired it with a new address (R blinking fast, then solid blue) and
+typing went through the dongle; after a power cycle on battery it reconnected by itself, so the address was kept in
+EEPROM. Not checked yet: media and mouse keys, the auto switch when USB is unplugged while running, and range or
+hopping.
+
+Way forward 1, as an optional build: `gmk68_2p4g_link.c` (the radio link) and `gmk68_2p4g.c` (QMK side), enabled by
+`GMK68_2P4G_LIB_DIR` (readme.md). The library is extracted from the given `BLE_2P4G_Switch.lib` into the build
+directory at build time (`post_rules.mk`), so nothing of it is in the tree.
+
+**Link thread** (`2p4g`, NORMALPRIO + 1, 1 KB stack). Started when 2.4 GHz is first needed: it starts the platform's
+BLE host thread (`ing916BleStart()`), copies the interrupt table with IRQ 12 wrapped, sets `__Vectors`, and switches
+modes on the host thread, as the radio test did. The library's event callback signals a semaphore through the port's
+foreign-ISR helpers and the reschedule interrupt, so the thread sleeps between frames. States:
+
+* **No bond:** waits for pairing.
+* **Searching:** bonded address, TX power 0x3f, `a6 01` queued; one frame per frequency in turn, then a pause (10 ms
+  for the first 10 s, then 200 ms; a sweep takes about 12 ms, less than the dongle's 45 ms on each frequency when it
+  hops). On the first acknowledgement it stays on that frequency; on the dongle's `a6 03` it is connected. It asks
+  again (`a6 01`) after 500 ms without an answer, or when the dongle offers `a6 01`.
+* **Connected:** sends queued reports at once and polls every 8 ms otherwise (again at once after a reply or with
+  more reports queued). After 5 misses it moves to the next frequency on every frame; after 400 misses (about 1 s)
+  it goes back to searching. On connecting, and after any new `a6 03`, it sends the last report of each type again,
+  so the dongle doesn't keep a key the keyboard released meanwhile. The dongle's `a6 01` while connected is
+  answered with `a6 01`; `a0 <leds>` sets the host LED state.
+* **Pairing:** the stock sequence (see Pairing above) at TX power 8 on 0x1234567a, one frame per frequency until
+  the dongle answers, for up to 60 s; it starts over after 300 misses once the dongle had answered. The new address
+  comes from `platform_rand()` and the clock; it is kept in the EEPROM word by the main thread.
+* 100 frames in a row without an event from the library (or refused by it) restart the radio (back to BLE mode and
+  into 2.4G again).
+
+Reports are queued (32 entries) only while connected. Keyboard reports go as `a0 0b` boot reports (NKRO reports are
+folded into 6 keys; `GMK68_2P4G_NKRO` sends `a0 0c` instead, which the dongle has but nobody tried), consumer as
+`0e`, system as `0f`, mouse as `0d`. Raw HID (VIA) replies always go to USB.
+
+**Where reports go** (`gmk68_2p4g.c`, QMK's own host driver switch, `host_set_driver()`): QMK's connection framework
+(`CONNECTION_ENABLE`) has an `OU_2P4G` host but no driver behind it, and its auto mode picks no host without USB, so
+the keyboard code chooses itself and handles the `OU_*` keycodes. USB can't tell an unplugged cable from a sleeping
+host, and on battery the idle bus may look suspended: the build sets `NO_USB_STARTUP_CHECK` and runs QMK's suspend
+loop itself, only after a host had configured the keyboard; in auto mode a key press that doesn't wake the host
+(within 2 s with remote wake-up) moves to 2.4 GHz.
+
+**Guesses to check on the hardware** (each untested):
+
+* The callback-to-semaphore path (the radio test polled with 1 ms sleeps instead).
+* The event, RX and TX interrupt enables at 0 (the first `pair` runs used 0; `link`/`keys` used 1).
+* Hopping and searching against a dongle that moves: only a fixed 2405 MHz was seen so far.
+* The 8 ms idle poll keeping the dongle connected, and the dongle releasing keys after about 3 s without frames
+  (seen once).
+* That the keyboard runs on battery at all with this QMK (the stock firmware's power handling isn't ported), and
+  what the USB driver state is with no host.
+* Auto-mode suspend handling: a sleeping PC with remote wake-up should still wake from a key press.
+
+**Test plan:** images in /home/ricardo/gmk68/builds_2p4g/ (not in any repo): `zuoya_gmk68_via_2p4g_update.bin`
+(VIA, must pair), `zuoya_gmk68_via_2p4g_bonded_update.bin` (VIA, starts with the dongle's current bond 0x66418438
+when the EEPROM word is empty), `zuoya_gmk68_swddebug_2p4g_bonded_update.bin` and its ELF (SWD while it runs).
+
+1. Flash the bonded VIA image, USB plugged in, dongle plugged in. Typing over USB works as before.
+2. Fn + R: the R LED blinks blue, then stays blue for 2 s; typing now goes through the dongle (`hid_report_log.py`
+   or the dongle's hidraw node shows it). Caps Lock's LED follows the host.
+3. Fn + T: back to USB.
+4. Unplug USB, power on battery: after 5 s, 2.4 GHz (R LED). Unplug while running: press a key.
+5. Pairing: hold Fn + R for 3 s (fast blinking), replug the dongle: connected; the address is saved (survives a
+   power cycle).
+6. If something fails: the `swddebug` image with the Pico, read `gmk68_2p4g_stats` (frames, acks, misses, no_event,
+   start_errors, replies, hops, lost, connects, pairings, switch_errors, dropped, restarts, addr, state, freq).
 
 **Getting a hung test firmware back to the bootloader without SWD:** the port's demos leave for the bootloader when
 the host doesn't configure them within 20 s, and that runs before anything else. As root, set
