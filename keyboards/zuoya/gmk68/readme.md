@@ -15,7 +15,8 @@ A 65% (68-key) hot-swap keyboard with USB, Bluetooth and 2.4 GHz, built on the I
 Tested: the key matrix over USB, `QK_BOOT` into the vendor bootloader, flashing QMK through that bootloader with
 gmk68flash, and EEPROM emulated in flash (settings kept across a power cycle), NKRO (11 keys at once), the media keys
 (volume, mute, play/pause, next, previous), bootmagic (Esc held at power-up clears the settings and enters the
-bootloader), and the RGB lighting (RGB Matrix, 68 LEDs) with its Fn keys, its settings kept across a replug.
+bootloader), and the RGB lighting (RGB Matrix, 68 LEDs) with its Fn keys, its settings kept across a replug, and USB
+suspend and wake-up (the LEDs go off while the host sleeps and come back when it wakes; a key press wakes the host).
 Not supported: Bluetooth, 2.4 GHz, battery, sleep. See [Open items](#open-items) for the wired version.
 
 Make example for this keyboard (after setting up your build environment):
@@ -83,8 +84,8 @@ backup over SWD with `swd_flash.py restore`: see [RECOVERY.md](https://github.co
   The board's USB port is loose, which explains some drops but not one with no USB error in the host's log. If it
   comes back, flash the `swddebug` build with a Pico on SWD (GND included): it stops on a crash and records it for
   gmk68flash's `swd_inspect.py`.
-* **Suspend and wake-up:** untested. The LEDs should go off while the host sleeps and come back at wake-up, and a key
-  should wake the host. In suspend the port doesn't gate the USB PHY clock, so the keyboard draws more than it needs.
+* **Suspend current:** in USB suspend the port doesn't gate the USB PHY clock (the SDK does), so the keyboard draws
+  more than it needs while the host sleeps.
 * **Caps Lock indicator:** none yet; the Caps Lock key's LED could show it.
 * **Key scanning:** GPIO scanning works; the chip's key-scan block, which the stock firmware uses, could replace it to
   save power.
