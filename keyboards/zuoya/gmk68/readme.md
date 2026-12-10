@@ -18,7 +18,7 @@ NKRO (11 keys at once), the media keys (volume, mute, play/pause, next, previous
 clears the settings and enters the bootloader), and the RGB lighting (RGB Matrix, 68 LEDs) with its Fn keys and the Caps
 Lock indicator, its settings kept across a replug, and USB suspend and wake-up (the LEDs go off while the host sleeps
 and come back when it wakes; a key press wakes the host).
-Not supported: Bluetooth, 2.4 GHz, battery, sleep. See [Open items](#open-items) for the wired version.
+Not supported: Bluetooth, 2.4 GHz, battery, sleep.
 
 Make example for this keyboard (after setting up your build environment):
 
@@ -84,12 +84,10 @@ backup over SWD with `swd_flash.py restore`: see [RECOVERY.md](https://github.co
   columns (under 4/R/F/C, Up/Down and Left). Holding GPIO0 high while the chip leaves reset enters the ROM loader,
   whatever QMK does. While QMK runs, GPIO3/4 are matrix pins, so SWD only works from the ROM loader.
 * **Debug build:** `make zuoya/gmk68:swddebug` leaves GPIO3/4 out of the matrix (Up, Down and Left are dead), so SWD works
-  while QMK runs (checked with GPIO scanning; with the key scanner they aren't scanned either, not tried yet). On a fault, assertion, ChibiOS halt or bootloader request it records the details in `ing916_crash` and
+  while QMK runs (checked with GPIO scanning and with the key scanner). On a fault, assertion, ChibiOS halt or bootloader request it records the details in `ing916_crash` and
   stops instead of jumping to the bootloader; gmk68flash's `swd_inspect.py` reads them, with source lines from the ELF.
-
-## Open items
-
-* **Occasional drops:** on 2026-12-09, one freeze (still on USB, no keys) and three drops of about 1 s, cause unknown.
-  The board's USB port is loose, which explains some drops but not one with no USB error in the host's log. If it
-  comes back, flash the `swddebug` build with a Pico on SWD (GND included): it stops on a crash and records it for
-  gmk68flash's `swd_inspect.py`.
+* **Drops and freezes (fixed):** on 2026-12-09 the keyboard froze (still on USB, no keys) and dropped off USB for about
+  1 s a few times. The matrix delay waited on the DWT cycle counter, which a debugger stops when it detaches (pyOCD
+  writes DEMCR = 0); `matrix_io_delay()` now counts instructions instead. No drop or freeze since. If one comes back,
+  flash the `swddebug` build with a Pico on SWD (GND included): it stops on a crash and records it for gmk68flash's
+  `swd_inspect.py`. The board's USB port is also loose, which can drop the keyboard on its own.
