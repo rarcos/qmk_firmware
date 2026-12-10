@@ -187,15 +187,36 @@ channel, sends a frame and switches back). It builds and links; it hasn't run on
 ### First runs on the keyboard (2026-12-10)
 
 A test firmware (the port's USB serial demo with the library, commands `info`, `ble`, `vec`, `rssi`, `pair`) was
-flashed twice. Results:
+flashed several times. Results:
 
 1. Forwarding through 0x02002000 locked the core up at the first interrupt after VTOR moved (see above).
 2. With the table copied from VTOR, `info` worked. **Starting the platform's BLE host thread (`ing916BleStart()`,
    its first run) hung the chip** with interrupts dead (SysTick too: a timer-based fallback to the bootloader didn't
    fire), before any 2.4G code ran. The library needs that thread (mode switches run on it, `ll_malloc` needs the
    controller), and so does Bluetooth, so it is the next thing to fix, with SWD to see where it stops.
+3. With SWD the cause showed up as a ChibiOS halt `SV#10` on the BLE host thread, in the port's `queue_send_msg`. The
+   platform calls the port's queue and event functions from inside its own critical sections (PRIMASK set). With
+   `CORTEX_SIMPLIFIED_PRIORITY` the kernel lock is PRIMASK too, so `chSysGetStatusAndLockX()` takes no lock there and
+   the state checker rejects the I-class call that follows; without the checker, `chSchRescheduleS()` would switch
+   threads inside the platform's critical section. **Fixed** in lib/chibios-ing916 (branch `gmk68_wireless`,
+   `ing916_gen_os.c`): when interrupts are already masked, the lock is recorded for the state checker and the
+   reschedule is deferred to the reschedule interrupt.
+4. With the fix, all of it runs: the BLE host thread starts and the core idles with the link-layer interrupts (IRQs
+   9-12) enabled; the RAM table copy with the IRQ 12 wrapper works; switches to 2.4G and back succeed every time.
+   * `rssi` (listen only, `RSSI_LISTEN`): about 3-6 on 2405-2445 MHz, 230-290 on 2460 and 2469 MHz (likely Wi-Fi
+     channel 11 nearby).
+   * `pair` (master, pairing address and CRC, TX power 8, `00 a5 01` 40 times per frequency, 3 rounds): all 720
+     transmissions completed with an event and no start errors, but **no acknowledgement on any frequency**, before
+     and after replugging the dongle, and after sending the dongle a re-pair report (below).
 
-No radio frame has been sent yet.
+The likely reason is on the dongle's side: it is bonded. Its firmware keeps the same key 0xE0 record as the keyboard
+(`[state][address]`, state 2 = bonded). At power-up a bonded dongle listens only on its stored address, so a replug
+doesn't make it listen on 0x1234567a. It goes back to the pairing address (in RAM only, the bond stays) when its
+report handler sees a report whose first four bytes are `aa aa aa aa`. Writing `aa aa aa aa` + 60 zero bytes to the
+vendor interface through hidraw gave no answer and changed nothing visible. That interface uses report ID 0x3F and
+hidraw sends the first byte as the report ID, so the report probably didn't reach the handler the way the vendor's
+tool sends it; how that tool frames it is not known yet. A paired dongle answers only `a5 02` with a new address, which
+the test never sends, so the dongle's bond was not touched.
 
 **Getting a hung test firmware back to the bootloader without SWD:** the port's demos leave for the bootloader when
 the host doesn't configure them within 20 s, and that runs before anything else. As root, set
