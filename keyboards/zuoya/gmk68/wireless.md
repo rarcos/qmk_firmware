@@ -288,8 +288,8 @@ battery and kept typing through the dongle.
 **Second test (`zuoya_gmk68_via_2p4g_update.bin`, no preset address):** the R key blinked red (no dongle paired);
 holding Fn + R for 3 s and replugging the dongle paired it with a new address (R blinking fast, then solid blue) and
 typing went through the dongle; after a power cycle on battery it reconnected by itself, so the address was kept in
-EEPROM. Not checked yet: media and mouse keys, the auto switch when USB is unplugged while running, and range or
-hopping.
+EEPROM. Media keys work through the dongle too, and unplugging USB while the keyboard runs moves it to the dongle.
+Not checked yet: mouse keys, and range or hopping.
 
 Way forward 1, as an optional build: `gmk68_2p4g_link.c` (the radio link) and `gmk68_2p4g.c` (QMK side), enabled by
 `GMK68_2P4G_LIB_DIR` (readme.md). The library is extracted from the given `BLE_2P4G_Switch.lib` into the build
