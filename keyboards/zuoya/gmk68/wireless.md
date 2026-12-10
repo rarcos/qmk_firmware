@@ -104,6 +104,11 @@ Holding Fn+R in 2.4 GHz mode starts pairing on the fixed address 0x1234567a at T
 
 With a stored address, entering 2.4 GHz mode uses it directly.
 
+**The dongle's side:** it listens on the pairing address only for about 500 ms after it is powered (a 0x7a120 µs
+timer started at boot; when it expires it reloads its bond record), on the first hop frequency, 2405 MHz. Even a
+bonded dongle does this. So to re-pair, the keyboard has to be sending pairing frames already when the dongle is
+plugged in: put the keyboard in pairing mode, then replug the dongle (the way it is done with the stock firmware).
+
 ## The dongle
 
 From its USB descriptors (2026-12-09, nothing sent to it) and its firmware update file:
@@ -217,6 +222,62 @@ vendor interface through hidraw gave no answer and changed nothing visible. That
 hidraw sends the first byte as the report ID, so the report probably didn't reach the handler the way the vendor's
 tool sends it; how that tool frames it is not known yet. A paired dongle answers only `a5 02` with a new address, which
 the test never sends, so the dongle's bond was not touched.
+
+Correction from the dongle's USB handler: it dispatches on the first byte of what arrives on EP 5 OUT (report IDs
+2-6, `aa`, `3f`), so the raw `aa aa aa aa` write was the right framing. It then retries the switch until the radio is
+idle and echoes the report on EP 0x84; Linux drops that echo (unknown report ID), so whether it switched can't be
+seen from hidraw. Also, an unpaired dongle (record state 1, the image's default `01 7a 56 34 12`) starts in pairing
+mode at power-up, so the bond may not be the reason.
+
+A further run with the radio's interrupts counted (`pair` with headers 00, 02, 04 and 06, 960 frames): every frame
+raised the TX-done and RX interrupts and ended with status 2 (`ING2P4G_TIMEOUT_ERR`, nothing received in the
+acknowledgement window), and the access-address match interrupt never fired. So the radio transmits and listens as the
+library intends, but nothing on 0x1234567a reaches it. The frame layout matches what the dongle checks (`Data[0]`
+header, then `a5 01`; its handler skips the header), and the radio parameters match the dongle's own configuration
+(slave, 1M, whitening on with index 0, CRC init 0x123456; it uses TX power 0x3f and timeout 72).
+
+**First link with the stock dongle (2026-12-10).** The dongle's 500 ms pairing window after power-up (see Pairing)
+explains the above. A `pairloop` command sends `00 a5 01` continuously, one frame per hop frequency in turn (about
+2 ms a frame), while the dongle is replugged. 12.2 s into the run, about when the dongle was plugged in:
+
+* six frames, one per frequency, ended with statuses 96 and 98 (0x60, 0x62: outside `ing2p4g_status_t`; not
+  understood, possibly the dongle's radio starting up);
+* then the dongle acknowledged every frame on **2405 MHz** (one in six, 12 ms apart), at -65 to -73 dBm: first with
+  a 1-byte payload `00` (its empty acknowledgement, header only), then with `04 a5 01`, which is header `04` plus
+  `a5 01`, the dongle's step-1 pairing answer;
+* the run stopped at 10 acknowledgements (6313 frames in all, the rest timed out; 11 access-address matches).
+
+So the library, the port, the RAM vector table and the frame format all work against the stock dongle. The test
+stopped before step 2 (`a5 02` with an address), so the dongle's bond was not changed.
+
+**Pairing and the first keystrokes (2026-12-10).** Two more commands, written from the stock keyboard's code
+(0x02032fd2-0x02033260) and the dongle's:
+
+* `link` runs the whole handshake on a dongle replug and sends a key. The frame header follows INGCHIPS's
+  reliable_tx example, which the vendor protocol uses: SN in bit 1, NESN in bit 2. SN toggles on every
+  acknowledgement; an acknowledgement payload is new when its SN equals our NESN, which then toggles; an
+  unacknowledged frame is resent unchanged. The first run failed after `a5 02`. The stock keyboard switches to the new
+  address **as soon as its `a5 02` frame is acknowledged** (0x02035450), and so does the dongle on receiving it; the
+  dongle's `a5 02` echo then comes on the new address. With that, the second run paired in 9 ms: dongle `a5 01`, us
+  `a5 02 38 84 41 66` (address 0x66418438), dongle `a5 02 38 84 41 66` on the new address, us `a5 03`, dongle
+  `a5 03`; then TX power 0x3f. The dongle stored the bond. Its next payload was `a0 00` (the host's LED state). The key
+  frames were acknowledged but didn't reach the host: they went out about 1.3 s after the plug-in, while the dongle was
+  still enumerating, and it drops reports until USB is configured.
+* `keys ADDR` reconnects to a bonded dongle the way the stock keyboard does when it enters 2.4G mode with a stored
+  address: on the bonded address at TX power 0x3f, the dongle offers `a6 01`, we send `a6 01`, it answers `a6 03`
+  (connected in 6 ms, on 2405 MHz). Then three Right Shift taps as `a0 0b` + an 8-byte boot keyboard report
+  (`20 00 00 00 00 00 00 00`, then zeros, 50 ms apart): **all three reached the host** on the dongle's interface 0
+  (`20 00 00 00 00 00 00 00` / `00 ...`, read on its hidraw node). The link held for 5 s, 2520 of 2560 frames
+  acknowledged.
+
+The dongle's side of the paired link, from its firmware: a payload starting `a0` is a report, its second byte the
+type: `0b` boot keyboard (8 bytes, interface 0), `0c` NKRO (31 bytes), `0d` mouse (5), `0e` consumer (2), `0f` system
+control (2). `a1` is VIA raw HID, `a6 01` restarts the handshake, `ab` is handled too; other first bytes are ignored.
+On connect and disconnect it sends a notice on its VIA interface (`aa d0 00 00 18 00 00 55 01 b0 36 00 00` then `04`
+connected, `02` disconnected) and releases all keys on every interface.
+
+The dongle is now bonded to 0x66418438. The stock firmware would need pairing again (pairing mode on the keyboard,
+then replug the dongle).
 
 **Getting a hung test firmware back to the bootloader without SWD:** the port's demos leave for the bootloader when
 the host doesn't configure them within 20 s, and that runs before anything else. As root, set
