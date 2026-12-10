@@ -175,8 +175,29 @@ channel, sends a frame and switches back). It builds and links; it hasn't run on
   `mon_print_ver` prints), `SetGPIOFuncSel` (only the library's debug pin functions) and `DelayMS`.
 * **Interrupts:** `ing2p4g_init_dual_mode()` only sets VTOR to the app's `__Vectors`. The example startup file routes
   every exception through one handler that offers it to `_2P4G_IrqHandler(exception)` and otherwise jumps to the
-  platform's handler in its table at 0x02002000. The library claims only exception 28 (IRQ 12, the link layer) while
-  it is in 2.4G mode. The port keeps VTOR on the platform table, so the test provides a 64-entry `__Vectors` that
-  forwards everything to the platform except exception 28, which goes to the library first.
+  platform's handler in a table it assumes at 0x02002000. The library claims only exception 28 (IRQ 12, the link
+  layer) while it is in 2.4G mode. **On the GMK68 that assumption is wrong:** 0x02002000 holds only the platform's
+  stack pointer and reset address, then code; the platform's table is in RAM at **0x20000000** (VTOR when `main()`
+  runs, 64 interrupt lines, IRQ 12's handler at 0x20001b35). Forwarding through 0x02002000 locked the core up at the
+  first interrupt. The way that works: copy the table VTOR points to into RAM, replace entry 28 with a wrapper that
+  calls `_2P4G_IrqHandler(28)` and otherwise the original handler, and make that copy `__Vectors`.
 * Watch at run time: the BLE controller must be idle when switching (no advertising, connections or scanning); enum
   out-parameters (`ing2p4g_get_state`) are one byte, which matches the port's small enums.
+
+### First runs on the keyboard (2026-12-10)
+
+A test firmware (the port's USB serial demo with the library, commands `info`, `ble`, `vec`, `rssi`, `pair`) was
+flashed twice. Results:
+
+1. Forwarding through 0x02002000 locked the core up at the first interrupt after VTOR moved (see above).
+2. With the table copied from VTOR, `info` worked. **Starting the platform's BLE host thread (`ing916BleStart()`,
+   its first run) hung the chip** with interrupts dead (SysTick too: a timer-based fallback to the bootloader didn't
+   fire), before any 2.4G code ran. The library needs that thread (mode switches run on it, `ll_malloc` needs the
+   controller), and so does Bluetooth, so it is the next thing to fix, with SWD to see where it stops.
+
+No radio frame has been sent yet.
+
+**Getting a hung test firmware back to the bootloader without SWD:** the port's demos leave for the bootloader when
+the host doesn't configure them within 20 s, and that runs before anything else. As root, set
+`/sys/bus/usb/devices/usbN/authorized_default` to 0 for the keyboard's bus, replug the keyboard, wait about 25 s,
+then set it back to 1 and write 1 to the bootloader device's `authorized`. Used twice on 2026-12-10.
