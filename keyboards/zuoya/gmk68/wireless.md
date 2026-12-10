@@ -90,6 +90,21 @@ Holding Fn+R in 2.4 GHz mode starts pairing on the fixed address 0x1234567a at T
 
 With a stored address, entering 2.4 GHz mode uses it directly.
 
+## The dongle
+
+Read from its USB descriptors on 2026-12-09 (nothing sent to it):
+
+* **36b0:3002**, manufacturer "RDMCTMZT", product "Wireless 2.4G Dongle", serial "19971217", bcdDevice 1.05, full
+  speed. Same vendor and serial string as the stock keyboard firmware, and the keyboard's own USB bootloader
+  (36b0:33ff) uses the same product name, so the dongle most likely has the same chip family and vendor bootloader.
+* Interface 0: boot keyboard, 8-byte reports.
+* Interface 1: **VIA raw HID** (usage page 0xFF60, usage 0x61, 32-byte reports in and out). The dongle forwards VIA to
+  the keyboard over the air, which fits the `a1` command.
+* Interface 2: mouse (report ID 2), system control (3), consumer control (4), an NKRO keyboard (6, a 240-key bitmap)
+  and a vendor channel on report ID 0x3F with 63-byte reports: the same `[Transport]` command channel the stock
+  keyboard firmware uses for its updater (gmk68flash talks to it on the keyboard). The keyboard's frames likely carry
+  these report IDs.
+
 ## Modes
 
 The mode switch is `FUN_0202e198(mode, channel)`, which posts BLE user message 0x46; its handler (`FUN_02035ba8`)
@@ -98,8 +113,8 @@ stops the current mode and starts the new one. Mode 1 is Bluetooth (channel 1-3)
 
 ## Open questions
 
-* Which chip the dongle uses, and its USB IDs. The link's framing (GFSK, 32-bit access address, 24-bit CRC) is the
-  BLE packet format, so it need not be an INGCHIPS chip.
+* The dongle's chip: its USB identity points to the keyboard's chip family, but that isn't confirmed. Its firmware
+  isn't backed up; the vendor's updater may contain it.
 * The header bits' exact meaning, the hop timing (when the keyboard moves to the next frequency) and how often it
   sends when idle.
 * The HID report format inside the frames (report IDs, keyboard/consumer/NKRO), and what `a1` carries.
