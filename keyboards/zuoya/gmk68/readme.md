@@ -15,8 +15,9 @@ A 65% (68-key) hot-swap keyboard with USB, Bluetooth and 2.4 GHz, built on the I
 Tested: the key matrix over USB, `QK_BOOT` into the vendor bootloader, flashing QMK through that bootloader with
 gmk68flash, and EEPROM emulated in flash (settings kept across a power cycle), NKRO (11 keys at once), the media keys
 (volume, mute, play/pause, next, previous), bootmagic (Esc held at power-up clears the settings and enters the
-bootloader), and the RGB lighting (RGB Matrix, 68 LEDs) with its Fn keys, its settings kept across a replug, and USB
-suspend and wake-up (the LEDs go off while the host sleeps and come back when it wakes; a key press wakes the host).
+bootloader), and the RGB lighting (RGB Matrix, 68 LEDs) with its Fn keys and the Caps Lock indicator, its settings kept
+across a replug, and USB suspend and wake-up (the LEDs go off while the host sleeps and come back when it wakes; a key
+press wakes the host).
 Not supported: Bluetooth, 2.4 GHz, battery, sleep. See [Open items](#open-items) for the wired version.
 
 Make example for this keyboard (after setting up your build environment):
@@ -70,6 +71,9 @@ backup over SWD with `swd_flash.py restore`: see [RECOVERY.md](https://github.co
   is awake, off in USB suspend. Brightness is capped at 160 of 255, the stock maximum.
   Fn layer: Backspace on/off, Left/Right previous/next effect, Up/Down brightness, Enter color (hue),
   PgUp/PgDn speed; with Shift, each goes the other way.
+* **Caps Lock indicator:** while Caps Lock is on, the Caps Lock key's LED is green, or red when the lighting is green
+  (Digital Rain, or an effect drawn in the chosen colour with a green colour set). It follows the brightness, with a
+  minimum (`GMK68_CAPS_LOCK_MIN_VAL`, 48), and also shows with the lighting off.
 * **USB ID:** the same as the stock firmware's (36b0:3057).
 * **Boot strap and SWD:** the ROM loader strap GPIO0 and the SWD pins GPIO3 (SWCLK) and GPIO4 (SWDIO) are matrix
   columns (under 4/R/F/C, Up/Down and Left). Holding GPIO0 high while the chip leaves reset enters the ROM loader,
@@ -84,8 +88,5 @@ backup over SWD with `swd_flash.py restore`: see [RECOVERY.md](https://github.co
   The board's USB port is loose, which explains some drops but not one with no USB error in the host's log. If it
   comes back, flash the `swddebug` build with a Pico on SWD (GND included): it stops on a crash and records it for
   gmk68flash's `swd_inspect.py`.
-* **Suspend current:** in USB suspend the port doesn't gate the USB PHY clock (the SDK does), so the keyboard draws
-  more than it needs while the host sleeps.
-* **Caps Lock indicator:** none yet; the Caps Lock key's LED could show it.
 * **Key scanning:** GPIO scanning works; the chip's key-scan block, which the stock firmware uses, could replace it to
   save power.

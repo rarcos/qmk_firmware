@@ -92,3 +92,150 @@ void suspend_wakeup_init_kb(void) {
     led_power(true);
     suspend_wakeup_init_user();
 }
+
+#ifdef RGB_MATRIX_ENABLE
+/* Caps Lock indicator: the Caps Lock key's LED, green, or red when the
+ * lighting is green: an effect drawn in the chosen colour with a green
+ * colour set (hue 64-106 of 255, i.e. 90-150 degrees, and saturation from
+ * 128), or Digital Rain. It is at least GMK68_CAPS_LOCK_MIN_VAL bright, so
+ * it shows at low brightness. With the lighting off, RGB Matrix draws no
+ * indicators, so housekeeping draws this one LED itself. */
+#    ifndef GMK68_CAPS_LOCK_MIN_VAL
+#        define GMK68_CAPS_LOCK_MIN_VAL 48
+#    endif
+#    define GMK68_CAPS_LOCK_ROW 2
+#    define GMK68_CAPS_LOCK_COL 0
+
+/* The effects that set the hue themselves; the others draw in the chosen
+ * colour. */
+static bool effect_uses_hue(uint8_t mode) {
+    switch (mode) {
+#    ifdef ENABLE_RGB_MATRIX_CYCLE_ALL
+        case RGB_MATRIX_CYCLE_ALL:
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_CYCLE_LEFT_RIGHT
+        case RGB_MATRIX_CYCLE_LEFT_RIGHT:
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_CYCLE_UP_DOWN
+        case RGB_MATRIX_CYCLE_UP_DOWN:
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_RAINBOW_MOVING_CHEVRON
+        case RGB_MATRIX_RAINBOW_MOVING_CHEVRON:
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_CYCLE_OUT_IN
+        case RGB_MATRIX_CYCLE_OUT_IN:
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_CYCLE_OUT_IN_DUAL
+        case RGB_MATRIX_CYCLE_OUT_IN_DUAL:
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_CYCLE_PINWHEEL
+        case RGB_MATRIX_CYCLE_PINWHEEL:
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_CYCLE_SPIRAL
+        case RGB_MATRIX_CYCLE_SPIRAL:
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_DUAL_BEACON
+        case RGB_MATRIX_DUAL_BEACON:
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_RAINBOW_BEACON
+        case RGB_MATRIX_RAINBOW_BEACON:
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_RAINBOW_PINWHEELS
+        case RGB_MATRIX_RAINBOW_PINWHEELS:
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_FLOWER_BLOOMING
+        case RGB_MATRIX_FLOWER_BLOOMING:
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_SPLASH
+        case RGB_MATRIX_SPLASH:
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_MULTISPLASH
+        case RGB_MATRIX_MULTISPLASH:
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_JELLYBEAN_RAINDROPS
+        case RGB_MATRIX_JELLYBEAN_RAINDROPS:
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_PIXEL_RAIN
+        case RGB_MATRIX_PIXEL_RAIN:
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_PIXEL_FLOW
+        case RGB_MATRIX_PIXEL_FLOW:
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_TYPING_HEATMAP
+        case RGB_MATRIX_TYPING_HEATMAP:
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_DIGITAL_RAIN
+        case RGB_MATRIX_DIGITAL_RAIN:
+#    endif
+            return false;
+        default:
+            return true;
+    }
+}
+
+static bool lighting_is_green(void) {
+    if (!rgb_matrix_is_enabled()) {
+        return false;
+    }
+    uint8_t mode = rgb_matrix_get_mode();
+#    ifdef ENABLE_RGB_MATRIX_DIGITAL_RAIN
+    if (mode == RGB_MATRIX_DIGITAL_RAIN) {
+        return true;
+    }
+#    endif
+    if (!effect_uses_hue(mode)) {
+        return false;
+    }
+    hsv_t hsv = rgb_matrix_get_hsv();
+    return hsv.s >= 128 && hsv.h >= 64 && hsv.h <= 106;
+}
+
+static void set_caps_lock_led(void) {
+    uint8_t led = g_led_config.matrix_co[GMK68_CAPS_LOCK_ROW][GMK68_CAPS_LOCK_COL];
+    uint8_t val = rgb_matrix_get_val();
+    if (val < GMK68_CAPS_LOCK_MIN_VAL) {
+        val = GMK68_CAPS_LOCK_MIN_VAL;
+    }
+    if (lighting_is_green()) {
+        rgb_matrix_set_color(led, val, 0, 0);
+    } else {
+        rgb_matrix_set_color(led, 0, val, 0);
+    }
+}
+
+bool rgb_matrix_indicators_kb(void) {
+    if (!rgb_matrix_indicators_user()) {
+        return false;
+    }
+    if (host_keyboard_led_state().caps_lock) {
+        set_caps_lock_led();
+    }
+    return true;
+}
+
+void housekeeping_task_kb(void) {
+    /* Lighting off: draw the indicator (all others off), and again every
+     * 100 ms, since RGB Matrix flushes a blank frame when it turns off. */
+    static bool     shown = false;
+    static uint32_t last  = 0;
+    bool            caps  = host_keyboard_led_state().caps_lock;
+
+    if (rgb_matrix_is_enabled() || rgb_matrix_get_suspend_state()) {
+        shown = false;
+        return;
+    }
+    if (!caps && !shown) {
+        return;
+    }
+    if (caps == shown && timer_elapsed32(last) < 100) {
+        return;
+    }
+    rgb_matrix_set_color_all(0, 0, 0);
+    if (caps) {
+        set_caps_lock_led();
+    }
+    rgb_matrix_update_pwm_buffers();
+    shown = caps;
+    last  = timer_read32();
+}
+#endif
