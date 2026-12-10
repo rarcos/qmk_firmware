@@ -39,8 +39,9 @@ Set by `FUN_02028408` into a configuration struct at 0x200067a0, which the libra
 | +14 | `WhiteIdx` | 0 | whitening seed, 0-39 |
 | +16 | `CRCInit` | 0x123456 | 24-bit CRC init |
 | +20 | `TimeOut` | 60 | slave receive timeout, 625 µs units (37.5 ms) |
-| +24 | `RxPktIntEn`, `TxPktIntEn`, `AccMatchIntEn` | 0 | interrupt enables |
-| +26 | `RxSyncWindow` | 0 | receive sync window, (39 + win/2) µs |
+| +24 | `RxPktIntEn`, `TxPktIntEn` | 0 | receive and transmit interrupt enables |
+| +26 | `AccMatchIntEn` | 0 | access address match interrupt enable |
+| +28 | `RxSyncWindow` | 0 | receive sync window, (39 + win/2) µs |
 
 **Frequency hopping:** `FUN_020351cc` steps through six frequencies, 2405, 2417, 2430, 2445, 2460 and 2469 MHz
 (table at 0x2000632e in `.data`), writing the new one to register 0x4011040c.
@@ -146,7 +147,7 @@ stops the current mode and starts the new one. Mode 1 is Bluetooth (channel 1-3)
    on top. The fastest way to a working link with the stock dongle, since both sides already use it. But the library is
    a precompiled Keil (armcc) archive with no licence, which needs checking for linking with GCC, can't go into QMK or
    ChibiOS upstream, and needs a startup file change (`ing2p4g_init_dual_mode`). It could be a local, out-of-tree option
-   fetched at build time.
+   fetched at build time. Linking it with GCC works, see below.
 2. **Reimplement the library's register sequences** in an open driver, using its documented API and behaviour
    (`ing_2p4g.h` and the README) as the specification and the sequences above, rather than copying the decompiled
    code, to keep the port's licence clean. The work is in getting the timing right on an undocumented block, tested
@@ -155,3 +156,27 @@ stops the current mode and starts the new one. Mode 1 is Bluetooth (channel 1-3)
    HID over GATT. It uses documented APIs, and the 2.4 GHz work builds on the same radio sharing.
 4. **Our own dongle firmware:** possible, since the dongle is an ING916 with the same updater channel; with the
    stock image (`36b0_3002_0.bin`) as the recovery image.
+
+## Linking INGCHIPS's library with GCC
+
+Tested 2026-12-10 with a scratch ChibiOS project (the port's USB demo plus a test that switches to 2.4G, sets the
+channel, sends a frame and switches back). It builds and links; it hasn't run on the keyboard.
+
+* `BLE_2P4G_Switch.lib` (the copy in the repository's `lib/`, 438712 bytes, dated 2024-08-03 in its readme) is an
+  `ar` archive of two ELF objects built by Arm Compiler 6.22 (armclang) for Cortex-M4 with hard-float calls and small
+  enums, the same ABI as the port. Only `ing_2p4g.o` is needed; `common.o` holds old SDK drivers.
+* The objects compare with the stock images: 7 of its 13 relocation-free functions are byte-identical in the dongle's
+  and the P75's firmware, 6 in the GMK68's V102.
+* **RAM code:** 3136 bytes in a `.ram_code` section (transmit, interrupt handling, radio setup). Renaming it to
+  `.ramtext` (`arm-none-eabi-objcopy --rename-section .ram_code=.ramtext`) puts it in ChibiOS's `.data`, which the
+  startup code copies to RAM. The linker adds long-branch veneers between RAM and flash.
+* **Imports:** platform functions the port already resolves (`btstack_reset`, `ll_malloc`, `platform_get_us_time`),
+  newlib's `__aeabi_memcpy`, and a few that need small shims: armlib's `__2printf` and `_printf_*` markers (only
+  `mon_print_ver` prints), `SetGPIOFuncSel` (only the library's debug pin functions) and `DelayMS`.
+* **Interrupts:** `ing2p4g_init_dual_mode()` only sets VTOR to the app's `__Vectors`. The example startup file routes
+  every exception through one handler that offers it to `_2P4G_IrqHandler(exception)` and otherwise jumps to the
+  platform's handler in its table at 0x02002000. The library claims only exception 28 (IRQ 12, the link layer) while
+  it is in 2.4G mode. The port keeps VTOR on the platform table, so the test provides a 64-entry `__Vectors` that
+  forwards everything to the platform except exception 28, which goes to the library first.
+* Watch at run time: the BLE controller must be idle when switching (no advertising, connections or scanning); enum
+  out-parameters (`ing2p4g_get_state`) are one byte, which matches the port's small enums.
