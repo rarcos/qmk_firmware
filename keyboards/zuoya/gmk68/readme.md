@@ -12,12 +12,12 @@ A 65% (68-key) hot-swap keyboard with USB, Bluetooth and 2.4 GHz, built on the I
 > Before flashing it, set up the recovery path and take a backup: the chip's ROM loader plus SWD, with a Raspberry Pi Pico
 > as the probe. See [gmk68flash's RECOVERY.md](https://github.com/rarcos/gmk68flash/blob/main/RECOVERY.md).
 
-Tested: the key matrix over USB, `QK_BOOT` into the vendor bootloader, flashing QMK through that bootloader with
-gmk68flash, and EEPROM emulated in flash (settings kept across a power cycle), NKRO (11 keys at once), the media keys
-(volume, mute, play/pause, next, previous), bootmagic (Esc held at power-up clears the settings and enters the
-bootloader), and the RGB lighting (RGB Matrix, 68 LEDs) with its Fn keys and the Caps Lock indicator, its settings kept
-across a replug, and USB suspend and wake-up (the LEDs go off while the host sleeps and come back when it wakes; a key
-press wakes the host).
+Tested: the key matrix over USB, read by the chip's key scanner (13 keys at once), `QK_BOOT` into the vendor bootloader,
+flashing QMK through that bootloader with gmk68flash, and EEPROM emulated in flash (settings kept across a power cycle),
+NKRO (11 keys at once), the media keys (volume, mute, play/pause, next, previous), bootmagic (Esc held at power-up
+clears the settings and enters the bootloader), and the RGB lighting (RGB Matrix, 68 LEDs) with its Fn keys and the Caps
+Lock indicator, its settings kept across a replug, and USB suspend and wake-up (the LEDs go off while the host sleeps
+and come back when it wakes; a key press wakes the host).
 Not supported: Bluetooth, 2.4 GHz, battery, sleep. See [Open items](#open-items) for the wired version.
 
 Make example for this keyboard (after setting up your build environment):
@@ -58,8 +58,13 @@ backup over SWD with `swd_flash.py restore`: see [RECOVERY.md](https://github.co
 ## Notes
 
 * **Matrix:** 5 rows × 17 columns: the stock firmware's rows 1-5 and its first 17 columns (its row 0 and 18th column
-  carry no keys on this board). The stock firmware scans with the chip's KEYSCAN block, driving rows high into
-  pulled-down columns, so for QMK the diodes point from rows to columns (`ROW2COL`).
+  carry no keys on this board). The chip's key scanner (KEYSCAN) reads it, as in the stock firmware (`matrix.c`, a
+  QMK "lite" custom matrix): it drives the rows high into pulled-down columns (`ROW2COL`), debounces in hardware and
+  reports the keys down on every scan, about 750 scans a second; QMK's debounce still applies on top. Each pad can
+  only be one scanner row or column; `matrix.c` has the stock firmware's assignment and takes the pins from
+  `matrix_pins` (a `NO_PIN` column isn't scanned). A keymap can go back to QMK's GPIO scanning with
+  `GMK68_KEYSCAN = no` in its `rules.mk`. Its counters (scans, overflows, timeouts, most keys in one scan) are in
+  `gmk68_keyscan_stats`.
 * **EEPROM:** wear-leveling in the last 4 sectors of the stock settings area (0x02073000-0x02076FFF). The stock
   firmware keeps its own settings in that area, so after going back to it you may need its factory reset.
 * **NKRO:** on by default (`host.default.nkro`); hosts that ask for the boot protocol (BIOS, boot menus) get 6KRO
@@ -79,7 +84,7 @@ backup over SWD with `swd_flash.py restore`: see [RECOVERY.md](https://github.co
   columns (under 4/R/F/C, Up/Down and Left). Holding GPIO0 high while the chip leaves reset enters the ROM loader,
   whatever QMK does. While QMK runs, GPIO3/4 are matrix pins, so SWD only works from the ROM loader.
 * **Debug build:** `make zuoya/gmk68:swddebug` leaves GPIO3/4 out of the matrix (Up, Down and Left are dead), so SWD works
-  while QMK runs. On a fault, assertion, ChibiOS halt or bootloader request it records the details in `ing916_crash` and
+  while QMK runs (checked with GPIO scanning; with the key scanner they aren't scanned either, not tried yet). On a fault, assertion, ChibiOS halt or bootloader request it records the details in `ing916_crash` and
   stops instead of jumping to the bootloader; gmk68flash's `swd_inspect.py` reads them, with source lines from the ELF.
 
 ## Open items
@@ -88,5 +93,3 @@ backup over SWD with `swd_flash.py restore`: see [RECOVERY.md](https://github.co
   The board's USB port is loose, which explains some drops but not one with no USB error in the host's log. If it
   comes back, flash the `swddebug` build with a Pico on SWD (GND included): it stops on a crash and records it for
   gmk68flash's `swd_inspect.py`.
-* **Key scanning:** GPIO scanning works; the chip's key-scan block, which the stock firmware uses, could replace it to
-  save power.

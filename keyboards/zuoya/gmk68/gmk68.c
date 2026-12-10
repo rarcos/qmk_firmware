@@ -6,6 +6,7 @@
 #include "platform_api.h"
 #include "ing916_rescue.h"
 #include "peripheral_sysctrl.h"
+#include "gmk68_keyscan.h"
 
 /* How far bootloader_jump() got, for a debugger: 1 started, 2 off the bus
  * (PHY off), 3 core reconnected with the PHY still off, 4 jumping. */
