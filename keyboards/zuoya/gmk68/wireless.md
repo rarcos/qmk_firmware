@@ -452,7 +452,8 @@ Bluetooth without a reflash, Caps Lock, media and mouse keys, reconnecting on ba
 again and the pairing timeout. Waking the suspended PC with a key press works with the fourth build and the
 adapter's USB wake-up enabled; after that resume Blueman showed the keyboard as disconnected while it typed (the
 kernel logged "Command not allowed when scan/LE connect" during the resume; a host-side glitch, gone after the next
-connection). Not tested yet: other systems (Windows, macOS, Android, iOS).
+connection). macOS: pairs and types (2026-12-11, with the fifth build's connection parameters). Not tested:
+Windows, Android, iOS.
 
 **Guesses still to check:**
 
@@ -461,7 +462,7 @@ connection). Not tested yet: other systems (Windows, macOS, Android, iOS).
   without writing the CCCDs again, and changing the SM's identity between slots works.
 * That the host's setup (GATT database, handlers, SM) survives `btstack_reset()` after 2.4 GHz.
 * The connection parameters (7.5-15 ms, no latency): Apple hosts ask for at least 11.25 ms and refuse others; the
-  link then keeps the host's choice.
+  link then keeps the host's choice. The fifth build asks for 15 ms with a latency of 20 instead (below).
 
 **Test plan:** images in /home/ricardo/gmk68/builds_ble/ (not in any repo): `zuoya_gmk68_via_ble_update.bin`
 (VIA, Bluetooth only), `zuoya_gmk68_via_ble_2p4g_update.bin` (VIA, Bluetooth and 2.4 GHz) and
@@ -483,3 +484,132 @@ several slots), `..._v4_update.bin` (advertising stops when the host leaves; a k
 the host doesn't configure them within 20 s, and that runs before anything else. As root, set
 `/sys/bus/usb/devices/usbN/authorized_default` to 0 for the keyboard's bus, replug the keyboard, wait about 25 s,
 then set it back to 1 and write 1 to the bootloader device's `authorized`. Used twice on 2026-12-10.
+
+## Battery and power saving (2026-12-11)
+
+In the wireless builds, `gmk68_power.c` (with `gmk68_adc.c`). Tested on the keyboard on 2026-12-11 (results at the
+end of this section).
+
+**Battery level:** measured as the stock firmware does (`decompiled/src/app_keyboard_power.c`): the battery
+voltage, halved by a divider, on ADC channel 4 (no pad setting needed); 15 samples in continuous mode, their median,
+times 2. 3.1 V reads 0 % and 4.1 V 100 %, linear in between (as stock). The reported level only goes down on battery
+and only up on USB power, 1 % per measurement (one every 20 s, the first 1 s after start-up), so the load and the
+charging current don't make it jump; the charger's status pin reading "done" with the level at 99 % or more sets
+100 %. GPIO30 is high with USB power (the charger's input, read with no pull), GPIO23 is the charger's status (pulled
+up, low once charged). The ADC driver is the SDK's (`peripheral_adc.c`, now vendored by the port), set up as stock:
+clock divider 4, `ADC_Calibration(SINGLE_END_MODE)`, `ADC_VrefCalibration()`, the factory calibration through
+`ADC_ftInitCali()` with a static table (the SDK's `ADC_ftInit()` uses `calloc`). One change: the SDK's factory data
+getters (eflash.c) rewrite the factory data sector at 0x02001000 when they don't find a valid copy there, and the
+keyboard must never write that; `gmk68_adc.c` compiles the driver with read-only getters. Without the copy (the stock
+firmware made one, so it should be there), the driver reads the calibration words in the flash security area, and
+failing that the level uses a nominal 3.3 V reference (`via_test.py power` shows which: ADC flags).
+
+**Where the level shows:**
+* Fn + B (or `QK_KB_1`, VIA 0x7E01): the number row for 3 s (as long as it's held), one key per 10 %: green above
+  50 %, yellow above 20 %, red below; the last key blinks while charging. It also shows with the lighting off.
+* Bluetooth: the Battery Service (0x180F, Battery Level with read and notify), after the HID service so that the
+  earlier handles don't move. Notified when the level changes and after each reconnection. BlueZ shows it
+  (`bluetoothctl info` "Battery Percentage", Blueman, upower). Hosts paired with an earlier build have to forget the
+  keyboard and pair again to see the new service (the flash resets the pairings anyway).
+* 2.4 GHz: not reported. The dongle's battery report format is unknown (its firmware isn't decompiled).
+
+**Power saving, only on battery** (GPIO30 low and USB not configured; with USB power nothing changes):
+* The CPU sleeps between scans: QMK's main loop never waits for anything, so the CPU ran flat out; on battery it now
+  sleeps a tick (about 1 ms) each time round, and ChibiOS's idle thread waits for an interrupt (WFI, QMK's default
+  `CORTEX_ENABLE_WFI_IDLE`), with the radio, USB and the tick as wake-ups. Plain WFI: the platform's deep sleep
+  (`PLATFORM_CFG_POWER_SAVING`) stays off, and nothing in the port sets SLEEPDEEP.
+* The LED chain's power (GPIO27 and GPIO18) is cut whenever nothing is lit: lighting off with no Caps Lock indicator
+  or battery display. Even dark, the 68 LEDs draw some tens of mA. RGB Matrix stays as set.
+* After 2 minutes without a key (`GMK68_LIGHTS_IDLE_MS`): lighting and the LEDs' power off, the loop sleeps 4 ticks.
+  The next key brings them back (and is typed).
+* After 10 minutes (`GMK68_SLEEP_IDLE_MS`): the radio sleeps too. Bluetooth disconnects and waits for a key, as
+  after the host leaves; 2.4 GHz stops its link (as on a mode switch, which keeps the pairing). The loop sleeps 16
+  ticks. The next key reconnects; that key isn't typed.
+* Bluetooth asks for a 15 ms connection interval with a peripheral latency of 20 (was 7.5-15 ms, no latency): idle,
+  the keyboard answers only every 21st connection event (315 ms); keys still go at the next event. Within Apple's
+  rules (interval 15 ms, latency up to 30, interval x (latency + 1) up to 2 s, timeout over 3 times that). The cost:
+  Caps Lock's LED may follow the host up to 0.3 s late.
+
+**Not done: deep sleep.** The stock firmware, once it sleeps, sets the rows as outputs driven high and the columns as
+inputs pulled down with a wake-up on a high level (`GIO_EnableDeepSleepWakeupSource()`; deep sleep wakes from GPIO
+0-17, 21-25 and 29-37, which covers all 18 columns; the platform's shutdown mode wakes only from 8 pins, 5 of them
+columns), keeps them with the retention groups, turns on the platform's power saving and initialises the peripherals
+again on each wake-up (`on_deep_sleep_wakeup`). In the port that means handling the platform's sleep callbacks
+(`PLATFORM_CB_EVT_QUERY_DEEP_SLEEP_ALLOWED`, `ON_DEEP_SLEEP_WAKEUP`), keeping the ChibiOS tick right across a sleep,
+and restoring the USB, key scanner, timers and pins: the port's to-do item 3. It is the next step for battery life,
+tested on the keyboard step by step.
+
+**The BLE host thread (port to-do item 2, results below):** with the noos bundle, the platform's controller runs when the host
+thread calls `platform_controller_run()`, which the port does before each wait for a host message; idle, the
+thread waited 1 tick and ran it again, 1024 times a second. Whether the platform tells the app when the controller
+has work (`event_set` from its interrupts, as with the RTOS bundles) wasn't known. The port now wakes the host thread
+on every `event_set`, makes the idle wait a setting (`ING916_BLE_HOST_IDLE_TICKS`, still 1 by default) and counts
+what happens (`ing916BleHostStats()`, `via_test.py power`: host runs, waits, timeouts, queue sends and event sets,
+from interrupts or not). If the event sets from interrupts follow the radio, the wait can grow; the `idle16` image
+waits 16 ticks (16 ms) to try it.
+
+**Debug counters:** VIA custom value 8 (`gmk68_power_stat()`, `via_test.py power`): battery mV, level, charge
+state, the two pins, measurements, the last ADC median, ADC flags (1: factory calibration found, 2: calibrated
+voltage, 4: last measurement timed out), power state, how many times the lights went off and the radio slept, the
+BLE host counters, main loop iterations and uptime. Read over USB, so plugging USB in ends the power saving; the
+counters keep counting (the keyboard runs on, from the battery, through a replug).
+
+**Test plan** (images in /home/ricardo/gmk68/builds_ble/v5/, all with the battery and power code except the wired
+ones):
+
+| Image | What it is |
+| --- | --- |
+| `zuoya_gmk68_via_bt_2p4g_update.bin` | VIA, Bluetooth and 2.4 GHz: the main test image |
+| `zuoya_gmk68_via_bt_2p4g_fasttimers_update.bin` | the same, lights off after 20 s and radio sleep after 60 s |
+| `zuoya_gmk68_via_bt_2p4g_idle16_update.bin` | the same, the BLE host thread idles 16 ticks |
+| `zuoya_gmk68_via_bt_update.bin`, `..._via_2p4g_update.bin`, `..._default_bt_2p4g_update.bin` | other wireless builds |
+| `zuoya_gmk68_via_wired_update.bin`, `..._default_wired_update.bin` | no wireless: no change, for comparison |
+
+Each flash resets the EEPROM: forget "GMK68 BT-n" on the PC and pair again, pair the dongle again (hold Fn + R 3 s,
+replug it), set Home again. If an image hangs at start-up (the first battery measurement runs 1 s after it), switch
+the keyboard off, then hold Esc while plugging USB in: bootmagic enters the bootloader before that.
+
+1. Main image, USB plugged in: `python3 -I via_test.py power`: battery mV between about 3600 and 4200, a level,
+   charge "charging" or "full", USB power pin 1, ADC flags. Every 20 s, measurements goes up by one. Typing, lighting,
+   USB suspend and wake-up as before.
+2. Fn + B: the number row shows the level (last key blinking while charging); also with the lighting off (Fn +
+   Backspace). Check the level against the stock firmware's reading, if remembered.
+3. Pair Bluetooth slot 1, then `bluetoothctl info <address>`: "Battery Percentage" matches; Blueman shows it.
+4. Unplug USB, Bluetooth: typing as before (no lag), Caps Lock's LED follows within a fraction of a second, media
+   keys. Optional, connection parameters: `sudo btmon` while it connects shows the connection update (interval 15
+   ms, latency 20).
+5. Fast-timer image on battery: after 20 s without keys the lighting goes off; a key brings it back and is typed.
+   After 60 s Bluetooth disconnects (Blueman); a key reconnects in about a second (not typed), and typing goes on.
+   The same on 2.4 GHz (Fn + R): the dongle comes back after the key.
+6. Plug USB in and run `via_test.py power`: lights off count and sleep count went up, charge "charging", level not
+   above the measured one; `via_test.py keyscan`: no overflows.
+7. Main image, an hour or more on battery with use, then a night idle: the level drop compared with the stock
+   firmware's battery life (the stock keyboard's figure, if known).
+8. BLE host thread: after some Bluetooth use, `via_test.py power`: are host event sets ISR more than zero and rising
+   with traffic? Then the `idle16` image: typing speed and feel, Caps Lock, pairing and reconnection the same as
+   the main image? If anything is slower or drops, the platform doesn't signal everything and the wait stays 1.
+
+**Results (2026-12-11, v5 and v6 images):**
+* Battery: 4068 mV and 96 % while charging on the first reading, 4186-4200 mV and 100 % later, charge "full" once
+  the charger is done; the factory calibration was found (ADC flags 3). The start-up ADC calibration doesn't hang.
+  Fn + B shows the level; BlueZ shows the Battery Service's level ("Battery Percentage").
+* Power saving on battery: the main loop drops from about 38,000 passes a second (USB) to about 1,000; the key
+  scanner loses nothing (no overflows or timeouts); typing over Bluetooth and 2.4 GHz unchanged.
+* Fast-timer image: the lighting (and the Caps Lock indicator) goes off after 20 s and comes back with a key; after
+  60 s Bluetooth disconnects and 2.4 GHz stops, and a key reconnects both.
+* The BLE host thread on Bluetooth: of 3,430 event sets, 2,612 came from interrupts, but 98 % of the waits still
+  ended by the 1-tick timeout. With the `idle16` image (16-tick idle wait) pairing, typing, key repeat, Caps Lock,
+  reconnection after a power cycle, slot switches and the wake from radio sleep all work as before, with 13 times
+  fewer controller runs (about 75 a second instead of 1,024; 23 % of the waits ended early by a message or event).
+  The wireless builds now set `ING916_BLE_HOST_IDLE_TICKS=16U` (post_rules.mk); the port's default stays 1.
+* Found on the keyboard: with Pixel Fractal the 8 key kept the battery display's green afterwards: the effect
+  mirrors columns 0-7 onto 16-9 and never draws the middle column (8 of 17). The display now blanks its keys once
+  when it ends (v6).
+* Once, with the first v5 image (switched to Bluetooth, then USB unplugged), the keyboard crashed; not reproduced
+  since, with the debug image (GPIO scanning or the key scanner, crash-stop, probe attached or not since power-up)
+  or the plain VIA image. If it happens again: plug USB back in before switching off; a fault makes the port jump
+  to the bootloader (36b0:33ff), and its crash record (`ing916_crash`) can then be read over SWD.
+* Debugging any keymap over SWD: `EXTRAFLAGS="-DGMK68_SWD_FREE -DING916_RESCUE_STOP=TRUE"` leaves GPIO3/GPIO4 out of
+  the matrix (`post_config.h`, as the swddebug keymap does; Up/Down and Left are dead) and stops on a fault. The
+  probe needs ground as well as SWDIO and SWCLK.
+

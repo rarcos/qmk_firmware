@@ -18,7 +18,8 @@ NKRO (11 keys at once), the media keys (volume, mute, play/pause, next, previous
 clears the settings and enters the bootloader), and the RGB lighting (RGB Matrix, 68 LEDs) with its Fn keys and the Caps
 Lock indicator, its settings kept across a replug, and USB suspend and wake-up (the LEDs go off while the host sleeps
 and come back when it wakes; a key press wakes the host).
-Not supported: battery level, sleep. Wireless is optional (see below and [wireless.md](wireless.md)): 2.4 GHz with the
+Battery level and power saving come with the wireless builds (tested 2026-12-11, see
+[wireless.md](wireless.md)); no deep sleep yet. Wireless is optional (see below and [wireless.md](wireless.md)): 2.4 GHz with the
 stock dongle works (pairing and typing, with USB plugged in and on battery, 2026-12-10); so does Bluetooth LE
 (pairing, typing, three host slots, reconnection, 2026-12-11).
 
@@ -113,6 +114,12 @@ backup over SWD with `swd_flash.py restore`: see [RECOVERY.md](https://github.co
   once connected, fast blinking while pairing, red blinking with nothing paired. Keys go as 6-key reports. VIA works
   over USB only. With Bluetooth, the bonds, slot addresses, the dongle's address and the last wireless mode are kept
   in QMK's keyboard datablock (`gmk68_store.h`); without it, the dongle's address is in the keyboard's EEPROM word.
+
+  Battery (wireless builds, `gmk68_power.c`): Fn + B (or `QK_KB_1`, VIA 0x7E01) shows the level on the number row
+  for 3 s, one key per 10 % (green, yellow from 50 %, red from 20 %; the last key blinks while charging); Bluetooth
+  hosts get it through the Battery Service. On battery, the CPU idles between scans, the LEDs' power is cut while
+  nothing is lit, the lighting goes off after 2 minutes without a key and the radio sleeps after 10 (the next key
+  reconnects and isn't typed); `GMK68_LIGHTS_IDLE_MS` and `GMK68_SLEEP_IDLE_MS` set the times.
   Flashing a new VIA build resets the EEPROM (VIA's check uses the build date), so pairings are lost unless the
   builds use `SKIP_VERSION=yes`.
   Both are tested (Bluetooth with Linux only so far). Code: `gmk68_wireless.c` (modes, keys, QMK host drivers),

@@ -46,6 +46,13 @@ gmk68_ble_state_t gmk68_ble_state(void);
 bool gmk68_ble_idle(void);
 
 uint8_t gmk68_ble_leds(void);
+
+/* Radio sleep: disconnect, and advertise again only on a key press. */
+void gmk68_ble_sleep(void);
+
+/* Battery Service level, 0-100 (GMK68_BATTERY_UNKNOWN: not measured yet);
+ * notified to the host when it changes. */
+void gmk68_ble_set_battery(uint8_t level);
 void    gmk68_ble_send(uint8_t report_id, const uint8_t *data, uint8_t len);
 
 /* Counters for debugging (VIA keymap: custom value 7, via_test.py ble).

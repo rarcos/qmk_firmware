@@ -9,6 +9,7 @@
 #include "gmk68_keyscan.h"
 #ifdef GMK68_WIRELESS_ENABLE
 #    include "gmk68_wireless.h"
+#    include "gmk68_power.h"
 #endif
 
 /* How far bootloader_jump() got, for a debugger: 1 started, 2 off the bus
@@ -71,7 +72,9 @@ void matrix_io_delay(void) {
 /* LED chain power, as the stock firmware drives it: GPIO27 is set at start
  * and GPIO18 before LED frames; both go low when the lights are off. Data is
  * on GPIO28 (ws2812.pin, the ING916 vendor driver). The LEDs are powered
- * while the keyboard is awake and switched off in USB suspend. */
+ * while the keyboard is awake and switched off in USB suspend; on battery
+ * (wireless builds), also whenever nothing is lit (gmk68_power.c): even
+ * dark, the 68 LEDs draw several tens of mA. */
 #define GMK68_LED_PWR_A GP27
 #define GMK68_LED_PWR_B GP18
 
@@ -89,6 +92,7 @@ void keyboard_pre_init_kb(void) {
 
 void keyboard_post_init_kb(void) {
 #ifdef GMK68_WIRELESS_ENABLE
+    gmk68_power_init();
     gmk68_wireless_init();
 #endif
     keyboard_post_init_user();
@@ -99,6 +103,9 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
         return false;
     }
 #ifdef GMK68_WIRELESS_ENABLE
+    if (!gmk68_power_process_record(keycode, record)) {
+        return false;
+    }
     if (!gmk68_wireless_process_record(keycode, record)) {
         return false;
     }
@@ -235,33 +242,42 @@ bool rgb_matrix_indicators_kb(void) {
     }
 #    ifdef GMK68_WIRELESS_ENABLE
     gmk68_wireless_indicators();
+    gmk68_power_indicators();
 #    endif
     return true;
 }
 
 static void caps_lock_off_task(void) {
     /* Lighting off: draw the indicator (all others off), and again every
-     * 100 ms, since RGB Matrix flushes a blank frame when it turns off. */
+     * 100 ms, since RGB Matrix flushes a blank frame when it turns off. The
+     * battery display (wireless builds) is drawn the same way. */
     static bool     shown = false;
     static uint32_t last  = 0;
     bool            caps  = host_keyboard_led_state().caps_lock;
+    bool            want  = caps;
 
+#    ifdef GMK68_WIRELESS_ENABLE
+    want = want || gmk68_power_battery_shown();
+#    endif
     if (rgb_matrix_is_enabled() || rgb_matrix_get_suspend_state()) {
         shown = false;
         return;
     }
-    if (!caps && !shown) {
+    if (!want && !shown) {
         return;
     }
-    if (caps == shown && timer_elapsed32(last) < 100) {
+    if (want == shown && timer_elapsed32(last) < 100) {
         return;
     }
     rgb_matrix_set_color_all(0, 0, 0);
     if (caps) {
         set_caps_lock_led();
     }
+#    ifdef GMK68_WIRELESS_ENABLE
+    gmk68_power_indicators();
+#    endif
     rgb_matrix_update_pwm_buffers();
-    shown = caps;
+    shown = want;
     last  = timer_read32();
 }
 #endif
@@ -272,5 +288,7 @@ void housekeeping_task_kb(void) {
 #endif
 #ifdef GMK68_WIRELESS_ENABLE
     gmk68_wireless_task();
+    led_power(gmk68_power_leds_needed());
+    gmk68_power_task(); /* last: on battery it lets the CPU sleep a tick */
 #endif
 }

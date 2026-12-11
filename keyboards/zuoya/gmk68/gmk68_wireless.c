@@ -85,6 +85,7 @@ static host_driver_t *usb_driver;
 static uint32_t       boot_time;
 static uint32_t       connected_since;
 static bool           was_connected;
+static bool           radio_sleep;   /* gmk68_wireless_set_sleep() */
 static int8_t         held_col = -1; /* a wireless key held on the Fn layer */
 static bool           held_fired;
 static uint32_t       held_since;
@@ -379,7 +380,7 @@ static void set_transport(transport_t t) {
 static void update_radios(void) {
 #ifdef GMK68_2P4G_ENABLE
     static bool link_on;
-    bool        want_link = active == T_2P4G;
+    bool        want_link = active == T_2P4G && !radio_sleep;
 #endif
 #ifdef GMK68_BLE_ENABLE
     static bool ble_on;
@@ -591,6 +592,18 @@ static link_status_t link_status(void) {
 /*===========================================================================*/
 /* Interface.                                                                */
 /*===========================================================================*/
+
+void gmk68_wireless_set_sleep(bool sleep) {
+    if (sleep == radio_sleep) {
+        return;
+    }
+    radio_sleep = sleep;
+#ifdef GMK68_BLE_ENABLE
+    if (sleep) {
+        gmk68_ble_sleep();
+    }
+#endif
+}
 
 void gmk68_wireless_init(void) {
     boot_time = timer_read32();

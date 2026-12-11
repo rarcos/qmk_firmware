@@ -73,11 +73,31 @@
 #define SECURE_TIMEOUT_MS 10000U /* a connection not encrypted by then is dropped */
 #define ADV_DISABLE_WAIT_MS 300U /* if the controller's acknowledgement doesn't come */
 
-/* Requested connection parameters: 7.5-15 ms, no latency, 4 s timeout. */
-#define CONN_INTERVAL_MIN 6U
-#define CONN_INTERVAL_MAX 12U
-#define CONN_LATENCY 0U
-#define CONN_TIMEOUT 400U
+/* Requested connection parameters: 15 ms, with a peripheral latency of 20
+ * (the keyboard may skip up to 20 connection events while it has nothing to
+ * send, which saves power; a key is still sent at the next event, and the
+ * host's LED state may take up to 315 ms), 4 s supervision timeout. Within
+ * Apple's accessory rules (interval min 15 ms, or min = max = 15 ms; latency
+ * up to 30; interval x (latency + 1) up to 2 s; timeout over 3 times that).
+ * The first build asked for 7.5-15 ms without latency. */
+#ifndef GMK68_BLE_CONN_INTERVAL_MIN
+#    define GMK68_BLE_CONN_INTERVAL_MIN 12U /* 1.25 ms units */
+#endif
+#ifndef GMK68_BLE_CONN_INTERVAL_MAX
+#    define GMK68_BLE_CONN_INTERVAL_MAX 12U
+#endif
+#ifndef GMK68_BLE_CONN_LATENCY
+#    define GMK68_BLE_CONN_LATENCY 20U
+#endif
+#ifndef GMK68_BLE_CONN_TIMEOUT
+#    define GMK68_BLE_CONN_TIMEOUT 400U /* 10 ms units */
+#endif
+#define CONN_INTERVAL_MIN GMK68_BLE_CONN_INTERVAL_MIN
+#define CONN_INTERVAL_MAX GMK68_BLE_CONN_INTERVAL_MAX
+#define CONN_LATENCY GMK68_BLE_CONN_LATENCY
+#define CONN_TIMEOUT GMK68_BLE_CONN_TIMEOUT
+
+#define BATTERY_UNKNOWN 255U
 
 #define HCI_OPCODE_RESET 0x0c03U
 #define HCI_OPCODE_LE_SET_EXT_ADV_ENABLE 0x2039U
@@ -118,6 +138,10 @@ static uint32_t         pair_since_ms;
 static uint32_t         disconnected_ms;
 static bool             wait_key; /* not advertising to the slot's host until a key press */
 static volatile bool    req_wake; /* a key was pressed without a connection */
+static volatile uint8_t req_sleep_seq;
+static uint8_t          sleep_seq_done;
+static volatile uint8_t battery_level = BATTERY_UNKNOWN;
+static volatile bool    battery_dirty; /* to notify */
 static adv_kind_t       adv_kind;
 static volatile bool    adv_disabling;
 static volatile systime_t adv_disable_time;
@@ -147,7 +171,8 @@ static volatile systime_t         kv_dirty_time;
 static systime_t                  last_kick;
 
 /* GATT handles. */
-static uint16_t h_name, h_pnp, h_protocol_mode, h_ctrl_point, h_kb_out, h_boot_out, h_boot_in;
+static uint16_t h_name, h_pnp, h_protocol_mode, h_ctrl_point, h_kb_out, h_boot_out, h_boot_in, h_battery;
+static uint16_t cccd_battery;
 static uint16_t h_input[NUM_IDS]; /* value handles of the input reports, by report ID */
 
 static uint32_t stats[GMK68_BLE_ST_COUNT];
@@ -482,6 +507,16 @@ static void drain(void) {
     if (conn == HCI_CON_HANDLE_INVALID || !secure) {
         return;
     }
+    if (battery_dirty && battery_level != BATTERY_UNKNOWN) {
+        uint8_t v = battery_level;
+
+        if (!att_server_can_send_packet_now(conn)) {
+            att_server_request_can_send_now_event(conn);
+            return;
+        }
+        battery_dirty = false;
+        (void)att_server_notify(conn, h_battery, &v, 1U);
+    }
     while (true) {
         chSysLock();
         if (q_count == 0U) {
@@ -596,12 +631,17 @@ static bool build_db(void) {
     h_boot_in  = att_db_util_add_characteristic_uuid16(0x2a22, notify | ATT_ENCRYPTED, zero, 8U);
     h_boot_out = att_db_util_add_characteristic_uuid16(0x2a32, out | ATT_ENCRYPTED, zero, 1U);
 
+    /* Battery: level, read and notify. Last, so that the handles before it
+     * stay as the first builds had them. */
+    att_db_util_add_service_uuid16(0x180f);
+    h_battery = att_db_util_add_characteristic_uuid16(0x2a19, ATT_PROPERTY_READ | ATT_PROPERTY_NOTIFY | ATT_PROPERTY_DYNAMIC, zero, 1U);
+
     for (unsigned id = 1U; id < NUM_IDS; id++) {
         if (h_input[id] == 0xffffU) {
             return false;
         }
     }
-    return h_boot_in != 0xffffU && h_boot_out != 0xffffU;
+    return h_boot_in != 0xffffU && h_boot_out != 0xffffU && h_battery != 0xffffU;
 }
 
 /* Which input report a CCCD (value handle + 1) belongs to; 0 for boot. */
@@ -620,7 +660,13 @@ static uint16_t att_read(hci_con_handle_t con_handle, uint16_t handle, uint16_t 
     uint16_t n = 1U;
 
     (void)con_handle;
-    if (handle == h_name) {
+    if (handle == h_battery) {
+        v[0] = battery_level == BATTERY_UNKNOWN ? 100U : battery_level;
+    } else if (handle == h_battery + 1U) {
+        v[0] = (uint8_t)(cccd_battery & 0xffU);
+        v[1] = (uint8_t)(cccd_battery >> 8);
+        n    = 2U;
+    } else if (handle == h_name) {
         n = slot_name(v);
     } else if (handle == h_pnp) {
         memcpy(v, pnp_id, sizeof pnp_id);
@@ -666,6 +712,8 @@ static int att_write(hci_con_handle_t con_handle, uint16_t handle, uint16_t tran
         host_leds = buffer[0];
     } else if ((i = cccd_index(handle)) >= 0 && buffer_size >= 2U) {
         cccd[i] = (uint16_t)(buffer[0] | (buffer[1] << 8));
+    } else if (handle == h_battery + 1U && buffer_size >= 2U) {
+        cccd_battery = (uint16_t)(buffer[0] | (buffer[1] << 8));
     }
     /* h_ctrl_point: suspend / exit suspend, nothing to do. */
     return 0;
@@ -709,6 +757,14 @@ static void reconcile(void) {
     }
     if (conn != HCI_CON_HANDLE_INVALID && !secure && !pairing && !disconnecting && t - connected_ms >= SECURE_TIMEOUT_MS) {
         reject(GMK68_BLE_REJECT_TIMEOUT);
+    }
+    if (req_sleep_seq != sleep_seq_done) {
+        sleep_seq_done = req_sleep_seq;
+        req_wake       = false;
+        wait_key       = true; /* back on a key press */
+        pairing        = false;
+        adv_stop();
+        disconnect();
     }
     if ((req_on && !was_on) || req_wake) {
         req_wake        = false;
@@ -801,7 +857,8 @@ static void run_reconcile(void *data, uint16_t value) {
 
 /* The link is encrypted with the slot's host. */
 static void on_secure(void) {
-    secure = true;
+    secure        = true;
+    battery_dirty = true;
     if (!params_requested) {
         params_requested = true;
         (void)l2cap_request_connection_parameter_update(conn, CONN_INTERVAL_MIN, CONN_INTERVAL_MAX, CONN_LATENCY, CONN_TIMEOUT);
@@ -839,6 +896,7 @@ static void on_connected(const le_meta_event_enh_create_conn_complete_t *c) {
     stats[GMK68_BLE_ST_CONNECTS]++;
     protocol_mode    = HID_PROTO_REPORT;
     memset(cccd, 0, sizeof cccd);
+    cccd_battery = 0U;
     att_set_db(conn, att_db_util_get_address());
     if (!req_on || req_slot != cur_slot) {
         reject(GMK68_BLE_REJECT_SLOT);
@@ -1189,5 +1247,29 @@ uint32_t gmk68_ble_stat(uint8_t index) {
             return gmk68_ble_state();
         default:
             return index < GMK68_BLE_ST_COUNT ? stats[index] : 0xffffffffU;
+    }
+}
+
+void gmk68_ble_sleep(void) {
+    req_sleep_seq++;
+    kick();
+}
+
+void gmk68_ble_set_battery(uint8_t level) {
+    bool kick_drain;
+
+    if (level == battery_level) {
+        return;
+    }
+    chSysLock();
+    battery_level = level;
+    battery_dirty = true;
+    kick_drain    = state == GMK68_BLE_CONNECTED && !drain_pending;
+    if (kick_drain) {
+        drain_pending = true;
+    }
+    chSysUnlock();
+    if (kick_drain && btstack_push_user_runnable(run_drain, NULL, 0U) != 0U) {
+        drain_pending = false;
     }
 }

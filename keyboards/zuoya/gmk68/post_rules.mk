@@ -49,7 +49,13 @@ $(GMK68_2P4G_OBJ): $(GMK68_2P4G_LIB)
 $(BUILD_DIR)/$(TARGET).elf: $(GMK68_2P4G_OBJ)
 endif
 
+# Wireless builds also get the battery level and power saving
+# (gmk68_power.c): on battery QMK's main loop leaves the CPU idle between
+# scans, and ChibiOS's idle thread waits for interrupts (WFI, QMK's default).
+# The platform's BLE host thread idles up to 16 ticks instead of the port's
+# default 1: the platform wakes it when the controller has work (tested on
+# the keyboard, wireless.md).
 ifeq ($(strip $(GMK68_WIRELESS)), yes)
-    OPT_DEFS += -DGMK68_WIRELESS_ENABLE -DNO_USB_STARTUP_CHECK
-    SRC += gmk68_wireless.c gmk68_radio.c
+    OPT_DEFS += -DGMK68_WIRELESS_ENABLE -DNO_USB_STARTUP_CHECK -DING916_BLE_HOST_IDLE_TICKS=16U
+    SRC += gmk68_wireless.c gmk68_radio.c gmk68_power.c gmk68_adc.c
 endif
