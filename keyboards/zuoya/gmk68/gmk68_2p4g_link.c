@@ -39,6 +39,7 @@
 #include "ing916_irq.h"
 #include "ing_2p4g.h"
 #include "gmk68_2p4g_link.h"
+#include "gmk68_radio.h"
 
 /*===========================================================================*/
 /* Parameters.                                                               */
@@ -245,15 +246,21 @@ static bool radio_switch(bool to_2g4) {
 }
 
 /* The library needs the platform's BLE host thread (mode switches run on it,
- * its allocations need the controller) and the interrupt table. */
+ * its allocations need the controller) and the interrupt table. Bluetooth
+ * may have started the host already. */
 static bool radio_init(void) {
     if (radio_ready) {
         return true;
     }
-    if (!ing916BleStart()) {
+    if (!gmk68_radio_start()) {
         return false;
     }
-    chThdSleepMilliseconds(300);
+    for (unsigned i = 0U; i < 300U && !gmk68_radio_ready(); i++) {
+        chThdSleepMilliseconds(10);
+    }
+    if (!gmk68_radio_ready()) {
+        return false;
+    }
     vectors_install();
     radio_ready = true;
     return true;

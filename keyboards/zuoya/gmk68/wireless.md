@@ -313,7 +313,8 @@ keyboard asks again with `a6 01`), then the same with `04` instead of `02` once 
 `02` it also releases every key and button on interfaces 0 and 2 (all-zero keyboard, NKRO, consumer and system
 reports). `b0 36` is its vendor ID (0x36b0); the other bytes aren't known.
 
-Way forward 1, as an optional build: `gmk68_2p4g_link.c` (the radio link) and `gmk68_2p4g.c` (QMK side), enabled by
+Way forward 1, as an optional build: `gmk68_2p4g_link.c` (the radio link) and `gmk68_2p4g.c` (QMK side, now
+`gmk68_wireless.c`), enabled by
 `GMK68_2P4G_LIB_DIR` (readme.md). The library is extracted from the given `BLE_2P4G_Switch.lib` into the build
 directory at build time (`post_rules.mk`), so nothing of it is in the tree.
 
@@ -342,7 +343,7 @@ Reports are queued (32 entries) only while connected. Keyboard reports go as `a0
 folded into 6 keys; `GMK68_2P4G_NKRO` sends `a0 0c` instead, which the dongle has but nobody tried), consumer as
 `0e`, system as `0f`, mouse as `0d`. Raw HID (VIA) replies always go to USB.
 
-**Where reports go** (`gmk68_2p4g.c`, QMK's own host driver switch, `host_set_driver()`): QMK's connection framework
+**Where reports go** (`gmk68_wireless.c`, QMK's own host driver switch, `host_set_driver()`): QMK's connection framework
 (`CONNECTION_ENABLE`) has an `OU_2P4G` host but no driver behind it, and its auto mode picks no host without USB, so
 the keyboard code chooses itself and handles the `OU_*` keycodes. USB can't tell an unplugged cable from a sleeping
 host, and on battery the idle bus may look suspended: the build sets `NO_USB_STARTUP_CHECK` and runs QMK's suspend
@@ -373,6 +374,94 @@ when the EEPROM word is empty), `zuoya_gmk68_swddebug_2p4g_bonded_update.bin` an
    power cycle).
 6. If something fails: the `swddebug` image with the Pico, read `gmk68_2p4g_stats` (frames, acks, misses, no_event,
    start_errors, replies, hops, lost, connects, pairings, switch_errors, dropped, restarts, addr, state, freq).
+
+## The Bluetooth driver (2026-12-11)
+
+Way forward 3, as an optional build (`GMK68_BLUETOOTH=yes`): `gmk68_ble.c`, on the BLE host in the platform binary
+(noos_mini v2.3.39). Everything it calls is in the binary's API (`apis.json`) and declared in the SDK's noos_mini
+headers, which the port now vendors with the SDK's GATT database builder (`att_db_util.c`); no closed library.
+
+**What the platform offers:** GAP with extended advertising, an ATT server with notifications, the Security Manager
+with bonding, the bond database (`le_device_db`) on a key-value store whose backend the app provides, L2CAP
+connection parameter requests. Not in this release: LE Secure Connections (no ECC engine hook,
+`ll_install_ecc_engine` is marked unavailable), so pairing is LE Legacy. With no display or keypad on the
+keyboard's side it is "Just Works": the link is encrypted once bonded, but a recording of the pairing itself would
+let someone work out the keys.
+
+**GATT:** GAP (name "GMK68", appearance keyboard, preferred connection parameters), Device Information
+(manufacturer, PnP ID with the USB IDs 36b0:3057) and HID: HID information, report map, control point, protocol
+mode, and Report characteristics for QMK's keyboard (report ID 1, with its LED output report), mouse (2), system (3)
+and consumer (4) reports, plus the boot keyboard input and output reports. The report map is QMK's. Reports need an
+encrypted link (minimum key size 7 in the attribute flags); the keyboard asks for encryption as soon as a host
+connects (`sm_config(..., request_security = 1, ...)`).
+
+**Slots:** three, each a separate device to the hosts: its own static random address and one bond. Selecting a slot
+advertises to its host (connectable, not discoverable: 30 ms for 30 s, then 200 ms). Pairing (held key, or a slot
+with no host when selected) advertises as discoverable for 60 s under a new random address, so the slot's old host
+doesn't reconnect in the meantime; the first host to bond becomes the slot's and the slot keeps the new address
+(the old bond is deleted unless another slot uses it), and on a timeout the slot goes back to its old address and
+host. Which host connected is decided once the link is encrypted (without pairing, only a bonded host can): the
+SM's bond for the connection (`sm_le_device_key()`), else the bond's address; other hosts are dropped, as are Just
+Works requests outside pairing and connections not encrypted within 10 s. The same host may be on several slots (dual boot, or a test with one PC): the
+host's bond is shared (the SM keeps one per host and updates it when the host pairs again), and the link keys don't
+come from it (LE Legacy: the keyboard derives them from its root keys and what the host sends when it reconnects).
+Found on the hardware: the first build moved the host's bond to the slot it paired last, emptying the other slot.
+
+**Threads:** the BLE host thread does all GAP/SM/ATT work, in `reconcile()`, which brings the state in line with
+QMK's requests (on/off, slot, pair, unpair); events call it, and QMK pushes it every 200 ms through
+`btstack_push_user_runnable()`, which also clocks the timeouts. Reports are queued by QMK's thread (32 entries,
+falling back to the current state of each report if the link falls behind) and sent as notifications when the ATT
+server can; when a link becomes encrypted, the current state of each report is sent first.
+
+**Storage:** the BLE host's key-value store (where `le_device_db` keeps its bonds) is backed by the driver
+(`kv_init_backend`): 8 fixed entries of up to 126 bytes in RAM (a bond is 92), so pointers the host keeps stay
+valid; QMK's thread writes them to EEPROM a second after the last change. With the slots' addresses and bonds,
+random SM root keys, the dongle's address and the last wireless mode, that is QMK's keyboard datablock
+(`EECONFIG_KB_DATA_SIZE` 1088, `gmk68_store.h`). The datablock's version takes over the keyboard word where builds
+without Bluetooth keep the dongle's address, so the first start of a Bluetooth build carries it over
+(`eeconfig_init_kb_datablock()`).
+
+**With 2.4 GHz:** the two share the radio and the host thread (`gmk68_radio.c` starts it once). Bluetooth must be
+idle (not advertising or connected) before the 2.4 GHz link switches the radio, and the link must be off before
+Bluetooth starts; the mode switch waits for each. Switching back to BLE resets the controller (`btstack_reset()`,
+seen as an HCI reset command complete): the driver then sets up advertising again.
+
+**Found on the hardware (2026-12-11, BlueZ on Linux):** the host thread starts through
+`PLATFORM_CB_EVT_PROFILE_INIT` and reports working; Just Works pairing, bonding, encryption and typing work; a host
+pairing again keeps its store entry (updated in place, `kv_value_modified_of_key`, no new key); reconnection was
+rejected by the first build (it matched the address resolution event's `le_device_db_index` with the bond's key;
+the second build asks `sm_le_device_key()` and compares addresses, and reconnects); the first build also moved a
+host's bond to the last slot it paired. Counters for debugging: `via_test.py ble` (gmk68flash) on the VIA build,
+custom value 7 (`gmk68_ble_stat()`). With the third build, two slots paired with the same PC each reconnect, slot
+names show ("GMK68 BT-1"), and power cycles reconnect. BlueZ doesn't mark the keyboard Trusted (a host setting:
+Blueman sets it only on "always accept" of a service authorization; not needed to reconnect). Each flash of a new
+VIA build resets the EEPROM, pairings included: VIA's magic is the build date (`QMK_BUILDDATE`), and
+`eeconfig_is_enabled()` checks it; `SKIP_VERSION=yes` fixes the date so the EEPROM survives flashes.
+
+**Guesses still to check:**
+
+* That the attribute flags' key size bits (encryption required) refuse report access on an unencrypted link
+  (BlueZ always encrypts first, so this wasn't exercised). Confirmed: hosts take notifications after reconnecting
+  without writing the CCCDs again, and changing the SM's identity between slots works.
+* That the host's setup (GATT database, handlers, SM) survives `btstack_reset()` after 2.4 GHz.
+* The connection parameters (7.5-15 ms, no latency): Apple hosts ask for at least 11.25 ms and refuse others; the
+  link then keeps the host's choice.
+
+**Test plan:** images in /home/ricardo/gmk68/builds_ble/ (not in any repo): `zuoya_gmk68_via_ble_update.bin`
+(VIA, Bluetooth only), `zuoya_gmk68_via_ble_2p4g_update.bin` (VIA, Bluetooth and 2.4 GHz) and
+`zuoya_gmk68_swddebug_ble_2p4g_update.bin` with its ELF (SWD while it runs); the first build. Later builds:
+`zuoya_gmk68_via_ble_2p4g_v2_update.bin` (host check, slot names, counters), `..._v3_update.bin` (a host on
+several slots).
+
+1. Flash the Bluetooth-only image. USB typing works as before.
+2. Fn + Q: the Q LED blinks fast (pairing). On the PC, add a Bluetooth device: "GMK68" shows up; pair it. Q stays
+   blue for 2 s; typing goes over Bluetooth (unplug USB, or it already goes there after Fn + Q). Caps Lock's LED
+   follows the PC; media keys work.
+3. Power the keyboard off and on (or Fn + T, then Fn + Q): it reconnects without pairing.
+4. Fn + W: a second host (phone) pairs on slot 2; Fn + Q / Fn + W switch between them.
+5. Hold Fn + Q for 3 s: slot 1 pairs again (new address); the PC's old entry no longer connects.
+6. Then the combined image: Fn + R to the dongle and back to Fn + Q; both should reconnect, and the 2.4 GHz pairing
+   address should have carried over from the 2.4 GHz-only build.
 
 **Getting a hung test firmware back to the bootloader without SWD:** the port's demos leave for the bootloader when
 the host doesn't configure them within 20 s, and that runs before anything else. As root, set

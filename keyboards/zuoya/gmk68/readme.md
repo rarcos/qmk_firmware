@@ -18,8 +18,9 @@ NKRO (11 keys at once), the media keys (volume, mute, play/pause, next, previous
 clears the settings and enters the bootloader), and the RGB lighting (RGB Matrix, 68 LEDs) with its Fn keys and the Caps
 Lock indicator, its settings kept across a replug, and USB suspend and wake-up (the LEDs go off while the host sleeps
 and come back when it wakes; a key press wakes the host).
-Not supported: Bluetooth, battery level, sleep. 2.4 GHz with the stock dongle is an optional build (see below and
-[wireless.md](wireless.md)): pairing and typing through the dongle work, with USB plugged in and on battery (2026-12-10).
+Not supported: battery level, sleep. Wireless is optional (see below and [wireless.md](wireless.md)): 2.4 GHz with the
+stock dongle works (pairing and typing, with USB plugged in and on battery, 2026-12-10); so does Bluetooth LE
+(pairing, typing, three host slots, reconnection, 2026-12-11).
 
 Make example for this keyboard (after setting up your build environment):
 
@@ -87,23 +88,35 @@ backup over SWD with `swd_flash.py restore`: see [RECOVERY.md](https://github.co
 * **Debug build:** `make zuoya/gmk68:swddebug` leaves GPIO3/4 out of the matrix (Up, Down and Left are dead), so SWD works
   while QMK runs (checked with GPIO scanning and with the key scanner). On a fault, assertion, ChibiOS halt or bootloader request it records the details in `ing916_crash` and
   stops instead of jumping to the bootloader; gmk68flash's `swd_inspect.py` reads them, with source lines from the ELF.
-* **2.4 GHz (optional build, experimental):** with the stock USB dongle (36b0:3002), using INGCHIPS's 2.4G library,
-  which has no licence and is not part of QMK: the build includes it only when `GMK68_2P4G_LIB_DIR` names a local
-  copy of its `lib/` directory (`BLE_2P4G_Switch.lib` and `ing_2p4g.h`, from
-  [ingchips/ing_2_4g_ref_imp](https://github.com/ingchips/ing_2_4g_ref_imp)):
+* **Wireless (optional builds, experimental):** Bluetooth LE and 2.4 GHz with the stock USB dongle (36b0:3002),
+  each enabled separately:
 
+      make zuoya/gmk68:default GMK68_BLUETOOTH=yes
       make zuoya/gmk68:default GMK68_2P4G_LIB_DIR=/path/to/ing_2_4g_ref_imp/lib
 
-  Reports go over USB while a host has configured the keyboard, and to the dongle when no USB host shows up within
-  5 s of power-up, or when USB is suspended and a key press doesn't wake it (unplugged). Fn + R: 2.4 GHz only (also
-  with USB plugged in, for power); held 3 s: pairing, then plug in (or replug) the dongle within 60 s. Fn + T: back
-  to automatic. `OU_AUTO`, `OU_USB`, `OU_2P4G`, `OU_NEXT` do the same from a keymap, `QK_KB_0` (VIA: 0x7E00)
-  pairs, `BT_UNPR` forgets the dongle. The R key's LED shows the link while the lighting is on: blue blinking while
-  looking for the dongle, solid for 2 s once connected, fast blinking while pairing, red blinking with no dongle
-  paired. The paired dongle's address is kept in the keyboard's EEPROM word (`eeconfig_read_kb`). Keys go as 6-key
-  boot reports (`GMK68_2P4G_NKRO` sends NKRO reports, untried); media keys, system keys, mouse keys and the Caps
-  Lock state from the host go through too. VIA works over USB only. Code: `gmk68_2p4g.c` (modes, keys, QMK host
-  driver) and `gmk68_2p4g_link.c` (the radio link); counters in `gmk68_2p4g_stats`.
+  Bluetooth uses the BLE host in the chip's platform binary through the SDK's headers, no closed library; it is a
+  HID-over-GATT keyboard (keys, media and system keys, mouse keys, Caps Lock state from the host) with three host
+  slots, pairing with LE Legacy "Just Works" (the platform has no LE Secure Connections). 2.4 GHz uses INGCHIPS's
+  2.4G library, which has no licence and is not part of QMK: the build includes it only when `GMK68_2P4G_LIB_DIR`
+  names a local copy of its `lib/` directory (`BLE_2P4G_Switch.lib` and `ing_2p4g.h`, from
+  [ingchips/ing_2_4g_ref_imp](https://github.com/ingchips/ing_2_4g_ref_imp)). Both can be built together.
+
+  Reports go over USB while a host has configured the keyboard, and over the last wireless mode chosen when no USB
+  host shows up within 5 s of power-up, or when USB is suspended and a key press doesn't wake it (unplugged).
+  Fn + Q / W / E: Bluetooth slot 1 / 2 / 3; held 3 s: the slot pairs with a new host (it shows up as "GMK68 BT-1" to
+  "GMK68 BT-3"; a slot without a host pairs when selected; one host may be on several slots). Fn + R: 2.4 GHz; held 3 s: pairing, then plug in (or replug) the dongle within
+  60 s. Both also with USB plugged in, for power. Fn + T: back to automatic. From a keymap: `OU_AUTO`, `OU_USB`,
+  `OU_2P4G`, `OU_BT`, `OU_NEXT`, `OU_PREV`, `BT_PRF1`-`BT_PRF3`, `BT_NEXT`, `BT_PREV`; `QK_KB_0` (VIA: 0x7E00) pairs
+  the current wireless mode and `BT_UNPR` forgets its host or dongle. The LED of the mode's key (R, or the slot's
+  Q / W / E) shows the link while the lighting is on: blue blinking while looking for the host or dongle, solid for 2 s
+  once connected, fast blinking while pairing, red blinking with nothing paired. Keys go as 6-key reports. VIA works
+  over USB only. With Bluetooth, the bonds, slot addresses, the dongle's address and the last wireless mode are kept
+  in QMK's keyboard datablock (`gmk68_store.h`); without it, the dongle's address is in the keyboard's EEPROM word.
+  Flashing a new VIA build resets the EEPROM (VIA's check uses the build date), so pairings are lost unless the
+  builds use `SKIP_VERSION=yes`.
+  Both are tested (Bluetooth with Linux only so far). Code: `gmk68_wireless.c` (modes, keys, QMK host drivers),
+  `gmk68_ble.c` (Bluetooth), `gmk68_2p4g_link.c` (the 2.4 GHz link; counters in `gmk68_2p4g_stats`). Details and test
+  results in [wireless.md](wireless.md).
 * **Drops and freezes (fixed):** on 2026-12-09 the keyboard froze (still on USB, no keys) and dropped off USB for about
   1 s a few times. The matrix delay waited on the DWT cycle counter, which a debugger stops when it detaches (pyOCD
   writes DEMCR = 0); `matrix_io_delay()` now counts instructions instead. No drop or freeze since. If one comes back,

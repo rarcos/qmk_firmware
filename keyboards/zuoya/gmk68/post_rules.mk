@@ -7,25 +7,39 @@ ifeq ($(strip $(GMK68_KEYSCAN)), yes)
     OPT_DEFS += -DGMK68_KEYSCAN
 endif
 
-# 2.4 GHz mode with the stock dongle (gmk68_2p4g*.c, wireless.md). It runs on
-# INGCHIPS's 2.4G library, which has no licence and is not part of QMK: it is
-# built only when GMK68_2P4G_LIB_DIR names a local copy of the library's lib/
-# directory (BLE_2P4G_Switch.lib and ing_2p4g.h, from
+# Wireless modes (gmk68_wireless.c, wireless.md), each optional.
+#
+# Bluetooth LE (gmk68_ble.c) uses the BLE host in the platform binary through
+# the SDK's headers in lib/chibios-ing916, no closed library:
+#     make zuoya/gmk68:default GMK68_BLUETOOTH=yes
+# It keeps its bonds in QMK's keyboard datablock (gmk68_store.h).
+#
+# 2.4 GHz with the stock dongle (gmk68_2p4g_link.c) runs on INGCHIPS's 2.4G
+# library, which has no licence and is not part of QMK: it is built only when
+# GMK68_2P4G_LIB_DIR names a local copy of the library's lib/ directory
+# (BLE_2P4G_Switch.lib and ing_2p4g.h, from
 # github.com/ingchips/ing_2_4g_ref_imp), e.g.
 #     make zuoya/gmk68:default GMK68_2P4G_LIB_DIR=/path/to/ing_2_4g_ref_imp/lib
 # The library's ing_2p4g.o is extracted into the build directory, its RAM code
 # section renamed to the port's (.ram_code -> .ramtext, copied to RAM by the
 # startup code), and linked.
+ifeq ($(strip $(GMK68_BLUETOOTH)), yes)
+    OPT_DEFS += -DGMK68_BLE_ENABLE -DEECONFIG_KB_DATA_SIZE=1088
+    SRC += gmk68_ble.c $(ING916_PORT)/os/common/ext/INGCHIPS/src/Tools/att_db_util.c
+    GMK68_WIRELESS := yes
+endif
+
 ifneq ($(strip $(GMK68_2P4G_LIB_DIR)),)
     GMK68_2P4G_LIB := $(GMK68_2P4G_LIB_DIR)/BLE_2P4G_Switch.lib
     ifeq ($(wildcard $(GMK68_2P4G_LIB)),)
         $(error GMK68_2P4G_LIB_DIR: $(GMK68_2P4G_LIB) not found)
     endif
-    OPT_DEFS += -DGMK68_2P4G_ENABLE -DNO_USB_STARTUP_CHECK
-    SRC += gmk68_2p4g.c gmk68_2p4g_link.c
+    OPT_DEFS += -DGMK68_2P4G_ENABLE
+    SRC += gmk68_2p4g_link.c
     EXTRAINCDIRS += $(GMK68_2P4G_LIB_DIR)
     GMK68_2P4G_OBJ := $(BUILD_DIR)/ing2p4g/ing_2p4g.o
     EXTRALDFLAGS += $(GMK68_2P4G_OBJ)
+    GMK68_WIRELESS := yes
 
 $(GMK68_2P4G_OBJ): $(GMK68_2P4G_LIB)
 	@mkdir -p $(dir $@)
@@ -33,4 +47,9 @@ $(GMK68_2P4G_OBJ): $(GMK68_2P4G_LIB)
 	$(OBJCOPY) --rename-section .ram_code=.ramtext $@ $@
 
 $(BUILD_DIR)/$(TARGET).elf: $(GMK68_2P4G_OBJ)
+endif
+
+ifeq ($(strip $(GMK68_WIRELESS)), yes)
+    OPT_DEFS += -DGMK68_WIRELESS_ENABLE -DNO_USB_STARTUP_CHECK
+    SRC += gmk68_wireless.c gmk68_radio.c
 endif

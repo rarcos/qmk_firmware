@@ -7,8 +7,8 @@
 #include "ing916_rescue.h"
 #include "peripheral_sysctrl.h"
 #include "gmk68_keyscan.h"
-#ifdef GMK68_2P4G_ENABLE
-#    include "gmk68_2p4g.h"
+#ifdef GMK68_WIRELESS_ENABLE
+#    include "gmk68_wireless.h"
 #endif
 
 /* How far bootloader_jump() got, for a debugger: 1 started, 2 off the bus
@@ -88,8 +88,8 @@ void keyboard_pre_init_kb(void) {
 }
 
 void keyboard_post_init_kb(void) {
-#ifdef GMK68_2P4G_ENABLE
-    gmk68_2p4g_init();
+#ifdef GMK68_WIRELESS_ENABLE
+    gmk68_wireless_init();
 #endif
     keyboard_post_init_user();
 }
@@ -98,8 +98,8 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
     if (!process_record_user(keycode, record)) {
         return false;
     }
-#ifdef GMK68_2P4G_ENABLE
-    if (!gmk68_2p4g_process_record(keycode, record)) {
+#ifdef GMK68_WIRELESS_ENABLE
+    if (!gmk68_wireless_process_record(keycode, record)) {
         return false;
     }
 #endif
@@ -233,8 +233,8 @@ bool rgb_matrix_indicators_kb(void) {
     if (host_keyboard_led_state().caps_lock) {
         set_caps_lock_led();
     }
-#    ifdef GMK68_2P4G_ENABLE
-    gmk68_2p4g_indicators();
+#    ifdef GMK68_WIRELESS_ENABLE
+    gmk68_wireless_indicators();
 #    endif
     return true;
 }
@@ -270,7 +270,7 @@ void housekeeping_task_kb(void) {
 #ifdef RGB_MATRIX_ENABLE
     caps_lock_off_task();
 #endif
-#ifdef GMK68_2P4G_ENABLE
-    gmk68_2p4g_task();
+#ifdef GMK68_WIRELESS_ENABLE
+    gmk68_wireless_task();
 #endif
 }
