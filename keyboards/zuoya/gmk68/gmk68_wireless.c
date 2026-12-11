@@ -577,6 +577,8 @@ static link_status_t link_status(void) {
                     return LS_CONNECTED;
                 case GMK68_BLE_ERROR:
                     return LS_ERROR;
+                case GMK68_BLE_WAITING:
+                    return LS_OFF; /* no LED until a key press */
                 default:
                     return LS_STARTING;
             }

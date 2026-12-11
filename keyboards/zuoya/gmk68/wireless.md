@@ -396,7 +396,18 @@ encrypted link (minimum key size 7 in the attribute flags); the keyboard asks fo
 connects (`sm_config(..., request_security = 1, ...)`).
 
 **Slots:** three, each a separate device to the hosts: its own static random address and one bond. Selecting a slot
-advertises to its host (connectable, not discoverable: 30 ms for 30 s, then 200 ms). Pairing (held key, or a slot
+advertises to its host (connectable, not discoverable: 30 ms for 30 s, then 200 ms, for 60 s in all; also after
+the link is lost, at start-up and after a pairing times out). When the host closes the link itself (HCI reasons
+0x13-0x15: it goes to sleep, turns Bluetooth off, shuts down), or after those 60 s, the keyboard stops advertising
+until a key is pressed (no LED meanwhile): advertising all the time would wake a sleeping host as soon as it went to
+sleep, and run the battery down. The key press that brings it back also wakes a host that lets Bluetooth wake it;
+the key itself isn't typed.
+
+**Waking the PC:** Linux allows the keyboard to wake it (BlueZ sets "WakeAllowed" on bonded HID devices), but the
+Bluetooth adapter needs USB wake-up too, often disabled (on the test PC: USB 0489:e10a, `power/wakeup` disabled,
+while the 2.4 GHz dongle's is enabled, so the dongle woke the PC and Bluetooth didn't). To enable it until the next
+boot: `echo enabled | sudo tee /sys/bus/usb/devices/<adapter>/power/wakeup` (the adapter's USB device is
+`readlink -f /sys/class/bluetooth/hci0/device/..`); a udev rule keeps it. Pairing (held key, or a slot
 with no host when selected) advertises as discoverable for 60 s under a new random address, so the slot's old host
 doesn't reconnect in the meantime; the first host to bond becomes the slot's and the slot keeps the new address
 (the old bond is deleted unless another slot uses it), and on a timeout the slot goes back to its old address and
@@ -436,7 +447,12 @@ custom value 7 (`gmk68_ble_stat()`). With the third build, two slots paired with
 names show ("GMK68 BT-1"), and power cycles reconnect. BlueZ doesn't mark the keyboard Trusted (a host setting:
 Blueman sets it only on "always accept" of a service authorization; not needed to reconnect). Each flash of a new
 VIA build resets the EEPROM, pairings included: VIA's magic is the build date (`QMK_BUILDDATE`), and
-`eeconfig_is_enabled()` checks it; `SKIP_VERSION=yes` fixes the date so the EEPROM survives flashes.
+`eeconfig_is_enabled()` checks it; `SKIP_VERSION=yes` fixes the date so the EEPROM survives flashes. Also working: switching between 2.4 GHz and
+Bluetooth without a reflash, Caps Lock, media and mouse keys, reconnecting on battery in auto mode, pairing a slot
+again and the pairing timeout. Waking the suspended PC with a key press works with the fourth build and the
+adapter's USB wake-up enabled; after that resume Blueman showed the keyboard as disconnected while it typed (the
+kernel logged "Command not allowed when scan/LE connect" during the resume; a host-side glitch, gone after the next
+connection). Not tested yet: other systems (Windows, macOS, Android, iOS).
 
 **Guesses still to check:**
 
@@ -451,7 +467,7 @@ VIA build resets the EEPROM, pairings included: VIA's magic is the build date (`
 (VIA, Bluetooth only), `zuoya_gmk68_via_ble_2p4g_update.bin` (VIA, Bluetooth and 2.4 GHz) and
 `zuoya_gmk68_swddebug_ble_2p4g_update.bin` with its ELF (SWD while it runs); the first build. Later builds:
 `zuoya_gmk68_via_ble_2p4g_v2_update.bin` (host check, slot names, counters), `..._v3_update.bin` (a host on
-several slots).
+several slots), `..._v4_update.bin` (advertising stops when the host leaves; a key press brings it back).
 
 1. Flash the Bluetooth-only image. USB typing works as before.
 2. Fn + Q: the Q LED blinks fast (pairing). On the PC, add a Bluetooth device: "GMK68" shows up; pair it. Q stays

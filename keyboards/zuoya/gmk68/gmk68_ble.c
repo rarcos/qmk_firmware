@@ -58,7 +58,14 @@
 #define NAME_LEN (sizeof GMK68_BLE_NAME - 1U + sizeof NAME_SUFFIX - 1U + 1U)
 
 #define PAIR_TIMEOUT_MS 60000U
-#define FAST_ADV_MS 30000U   /* fast advertising after a disconnection */
+#define FAST_ADV_MS 30000U      /* fast advertising after a disconnection */
+#define RECONNECT_ADV_MS 60000U /* then slow, up to this; then until a key press */
+
+/* HCI disconnection reasons: the host closed the link on purpose (it went to
+ * sleep, turned Bluetooth off, shut down). */
+#define HCI_REASON_REMOTE_USER 0x13U
+#define HCI_REASON_REMOTE_LOW_RESOURCES 0x14U
+#define HCI_REASON_REMOTE_POWER_OFF 0x15U
 #define ADV_FAST 0x30U       /* 30 ms, in 0.625 ms */
 #define ADV_SLOW 0x140U      /* 200 ms */
 #define KICK_MS 200U
@@ -109,6 +116,8 @@ static bool             pairing;
 static bool             auto_pair_done; /* this slot already paired once by itself */
 static uint32_t         pair_since_ms;
 static uint32_t         disconnected_ms;
+static bool             wait_key; /* not advertising to the slot's host until a key press */
+static volatile bool    req_wake; /* a key was pressed without a connection */
 static adv_kind_t       adv_kind;
 static volatile bool    adv_disabling;
 static volatile systime_t adv_disable_time;
@@ -701,7 +710,9 @@ static void reconcile(void) {
     if (conn != HCI_CON_HANDLE_INVALID && !secure && !pairing && !disconnecting && t - connected_ms >= SECURE_TIMEOUT_MS) {
         reject(GMK68_BLE_REJECT_TIMEOUT);
     }
-    if (req_on && !was_on) {
+    if ((req_on && !was_on) || req_wake) {
+        req_wake        = false;
+        wait_key        = false;
         disconnected_ms = t; /* advertise fast first */
     }
     was_on = req_on;
@@ -714,6 +725,7 @@ static void reconcile(void) {
         cur_slot        = req_slot;
         pairing         = false;
         auto_pair_done  = false;
+        wait_key        = false;
         disconnected_ms = t;
     }
     if (req_unpair_seq != unpair_seq_done) {
@@ -746,7 +758,9 @@ static void reconcile(void) {
         auto_pair_done = true;
     }
     if (pairing && t - pair_since_ms >= PAIR_TIMEOUT_MS) {
-        pairing = false;
+        pairing         = false;
+        wait_key        = false;
+        disconnected_ms = t; /* back to the slot's host */
         adv_stop();
         if (!secure) {
             disconnect();
@@ -759,7 +773,13 @@ static void reconcile(void) {
     if (pairing) {
         want = ADV_PAIR;
     } else if (bonded) {
-        want = t - disconnected_ms < FAST_ADV_MS ? ADV_RECONNECT_FAST : ADV_RECONNECT_SLOW;
+        /* Not for ever: a host that went to sleep would wake up to it (and
+         * the battery would run down). A key press advertises again: that
+         * also wakes a sleeping host that lets the keyboard wake it. */
+        if (t - disconnected_ms >= RECONNECT_ADV_MS) {
+            wait_key = true;
+        }
+        want = wait_key ? ADV_NONE : t - disconnected_ms < FAST_ADV_MS ? ADV_RECONNECT_FAST : ADV_RECONNECT_SLOW;
     } else {
         want = ADV_NONE;
     }
@@ -769,7 +789,7 @@ static void reconcile(void) {
             adv_start(want);
         }
     }
-    state = pairing ? GMK68_BLE_PAIRING : bonded ? GMK68_BLE_RECONNECTING : GMK68_BLE_NO_BOND;
+    state = pairing ? GMK68_BLE_PAIRING : !bonded ? GMK68_BLE_NO_BOND : wait_key ? GMK68_BLE_WAITING : GMK68_BLE_RECONNECTING;
 }
 
 static void run_reconcile(void *data, uint16_t value) {
@@ -880,6 +900,15 @@ static void hci_handler(uint8_t packet_type, uint16_t channel, const uint8_t *pa
                 disconnecting   = false;
                 host_leds       = 0U;
                 disconnected_ms = now_ms();
+                switch (stats[GMK68_BLE_ST_LAST_DISC_REASON]) {
+                    case HCI_REASON_REMOTE_USER:
+                    case HCI_REASON_REMOTE_LOW_RESOURCES:
+                    case HCI_REASON_REMOTE_POWER_OFF:
+                        wait_key = true; /* the host left: back on a key press */
+                        break;
+                    default: /* lost (out of range), or closed by the keyboard */
+                        break;
+                }
                 reconcile();
             }
             break;
@@ -1129,6 +1158,10 @@ void gmk68_ble_send(uint8_t report_id, const uint8_t *data, uint8_t len) {
             q[(q_head + q_count) % QUEUE_LEN] = r;
             q_count++;
         }
+    }
+    if (state != GMK68_BLE_CONNECTED && !req_wake) {
+        req_wake = true; /* advertise again (and wake the host, if it lets us) */
+        kick();
     }
     kick_drain = state == GMK68_BLE_CONNECTED && !drain_pending;
     if (kick_drain) {

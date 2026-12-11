@@ -18,6 +18,7 @@ typedef enum {
     GMK68_BLE_PAIRING,   /* advertising to any host, to pair */
     GMK68_BLE_CONNECTED, /* encrypted link to the slot's host */
     GMK68_BLE_ERROR,
+    GMK68_BLE_WAITING,   /* the slot's host left: advertising again on a key press */
 } gmk68_ble_state_t;
 
 /* QMK's report IDs, also used over Bluetooth. */

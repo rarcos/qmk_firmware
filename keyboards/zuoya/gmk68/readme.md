@@ -104,7 +104,8 @@ backup over SWD with `swd_flash.py restore`: see [RECOVERY.md](https://github.co
   Reports go over USB while a host has configured the keyboard, and over the last wireless mode chosen when no USB
   host shows up within 5 s of power-up, or when USB is suspended and a key press doesn't wake it (unplugged).
   Fn + Q / W / E: Bluetooth slot 1 / 2 / 3; held 3 s: the slot pairs with a new host (it shows up as "GMK68 BT-1" to
-  "GMK68 BT-3"; a slot without a host pairs when selected; one host may be on several slots). Fn + R: 2.4 GHz; held 3 s: pairing, then plug in (or replug) the dongle within
+  "GMK68 BT-3"; a slot without a host pairs when selected; one host may be on several slots). When the host
+  sleeps or disconnects, a key press reconnects (and wakes a PC whose Bluetooth adapter may wake it). Fn + R: 2.4 GHz; held 3 s: pairing, then plug in (or replug) the dongle within
   60 s. Both also with USB plugged in, for power. Fn + T: back to automatic. From a keymap: `OU_AUTO`, `OU_USB`,
   `OU_2P4G`, `OU_BT`, `OU_NEXT`, `OU_PREV`, `BT_PRF1`-`BT_PRF3`, `BT_NEXT`, `BT_PREV`; `QK_KB_0` (VIA: 0x7E00) pairs
   the current wireless mode and `BT_UNPR` forgets its host or dongle. The LED of the mode's key (R, or the slot's
