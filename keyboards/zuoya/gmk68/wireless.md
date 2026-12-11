@@ -290,7 +290,28 @@ holding Fn + R for 3 s and replugging the dongle paired it with a new address (R
 typing went through the dongle; after a power cycle on battery it reconnected by itself, so the address was kept in
 EEPROM. Media keys work through the dongle too, and unplugging USB while the keyboard runs moves it to the dongle.
 Mouse keys work as well: the dongle passes the `0d` frames on as its interface 2 report 2 (buttons, x, y, wheel,
-pan), with movement, both buttons and both scroll directions seen on the PC. Not checked yet: range and hopping.
+pan), with movement, both buttons and both scroll directions seen on the PC.
+
+**Range and recovery test (2026-12-11),** measured on the PC from the dongle's reports while a mouse key was held
+(one report every 21 ms when every frame gets through):
+
+* Next to the PC, 3 m away and in the next room: a report every 21 ms, never more than 30 ms apart. At the farthest
+  spot (more walls): a dozen gaps of 40-92 ms (frames sent again) and one reconnection, during which the pointer
+  stopped for about 0.45 s; the user noticed no drop.
+* Out of range, then back (dongle partly wrapped in foil, link at its limit): the link dropped and came back 10 times
+  in 18 s; each time the keyboard was connected again 2 ms to 250 ms later, once 1.85 s.
+* Dongle unplugged and plugged in again: the pointer moved 0.64 s after the dongle's HID nodes came back (including
+  the user's reaction time).
+* Next to a running microwave oven or the Wi-Fi router: 9.5 s of reports, never more than 22 ms apart.
+
+Which channels the dongle used isn't visible from the PC, so channel hopping is only tested indirectly (through these
+reconnections).
+
+**The dongle's link events:** on every reconnection the dongle sends, without being asked, a 32-byte report on its
+VIA interface (interface 1): `aa d0 00 00 18 00 00 55 01 b0 36 00 00 02 00 ...` when the link drops (or the
+keyboard asks again with `a6 01`), then the same with `04` instead of `02` once it is connected again. With the
+`02` it also releases every key and button on interfaces 0 and 2 (all-zero keyboard, NKRO, consumer and system
+reports). `b0 36` is its vendor ID (0x36b0); the other bytes aren't known.
 
 Way forward 1, as an optional build: `gmk68_2p4g_link.c` (the radio link) and `gmk68_2p4g.c` (QMK side), enabled by
 `GMK68_2P4G_LIB_DIR` (readme.md). The library is extracted from the given `BLE_2P4G_Switch.lib` into the build
