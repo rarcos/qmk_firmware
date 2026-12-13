@@ -612,4 +612,7 @@ the keyboard off, then hold Esc while plugging USB in: bootmagic enters the boot
 * Debugging any keymap over SWD: `EXTRAFLAGS="-DGMK68_SWD_FREE -DING916_RESCUE_STOP=TRUE"` leaves GPIO3/GPIO4 out of
   the matrix (`post_config.h`, as the swddebug keymap does; Up/Down and Left are dead) and stops on a fault. The
   probe needs ground as well as SWDIO and SWCLK.
+* 2026-12-13: the LEDs of Left, Down and Right (65-67, the end of the chain) stay dark with every image, v4
+  included (it lit them before), while the others are fine; sending 4 extra LEDs after the chain changes nothing.
+  Not the firmware: a bad solder joint on one of those LEDs; resoldering it fixed all three.
 
