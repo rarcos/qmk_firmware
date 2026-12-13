@@ -73,7 +73,27 @@ bool kn85_charge_full(void) {
     return charger_stable & 2;
 }
 
+#ifdef RGB_MATRIX_ENABLE
+/* Pixel Rain only repaints one random LED at a time and never clears, so the previous effect's
+ * colours would linger for minutes: start it from a dark board. */
+static void pixel_rain_clear_task(void) {
+    static uint8_t last_mode = 0;
+    uint8_t        mode      = rgb_matrix_get_mode();
+    if (mode != last_mode) {
+        last_mode = mode;
+#    ifdef ENABLE_RGB_MATRIX_PIXEL_RAIN
+        if (mode == RGB_MATRIX_PIXEL_RAIN) {
+            rgb_matrix_set_color_all(0, 0, 0);
+        }
+#    endif
+    }
+}
+#endif
+
 void housekeeping_task_kb(void) {
+#ifdef RGB_MATRIX_ENABLE
+    pixel_rain_clear_task();
+#endif
     charger_task();
     kn85_wireless_housekeeping();
     kn85_sleep_task();
