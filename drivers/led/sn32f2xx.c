@@ -342,6 +342,17 @@ static void shared_matrix_scan_keys(matrix_row_t current_matrix[], uint8_t curre
 #if (SN32F2XX_PWM_DIRECTION == COL2ROW)
 
 static void shared_matrix_rgb_disable_output(void) {
+#    if defined(SN32F2XX_PWM_RESTART_PER_ROW)
+    // Switch the LED sinks off first: once a column is released from the PWM it only has a weak pull-up,
+    // and a held key pulls it low through the board's row pull-down, lighting it in the row still on.
+    for (uint8_t x = 0; x < SN32F2XX_RGB_MATRIX_ROWS_HW; x++) {
+#        if (SN32F2XX_RGB_OUTPUT_ACTIVE_LEVEL == SN32F2XX_RGB_OUTPUT_ACTIVE_HIGH)
+        gpio_write_pin_low(led_row_pins[x]);
+#        elif (SN32F2XX_RGB_OUTPUT_ACTIVE_LEVEL == SN32F2XX_RGB_OUTPUT_ACTIVE_LOW)
+        gpio_write_pin_high(led_row_pins[x]);
+#        endif
+    }
+#    endif
     // Disable PWM outputs on column pins
     for (uint8_t y = 0; y < SN32F2XX_RGB_MATRIX_COLS; y++) {
 #    if (SN32F2XX_PWM_CONTROL == HARDWARE_PWM)
