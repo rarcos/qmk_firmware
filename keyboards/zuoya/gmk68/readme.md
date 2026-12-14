@@ -19,7 +19,7 @@ clears the settings and enters the bootloader), and the RGB lighting (RGB Matrix
 Lock indicator, its settings kept across a replug, and USB suspend and wake-up (the LEDs go off while the host sleeps
 and come back when it wakes; a key press wakes the host).
 Battery level and power saving come with the wireless builds (tested 2026-12-11, see
-[wireless.md](wireless.md)); no deep sleep yet. Wireless is optional (see below and [wireless.md](wireless.md)): 2.4 GHz with the
+[wireless.md](wireless.md)); deep sleep while the radio sleeps, woken by a key or the cable (2026-12-14). Wireless is optional (see below and [wireless.md](wireless.md)): 2.4 GHz with the
 stock dongle works (pairing and typing, with USB plugged in and on battery, 2026-12-10); so does Bluetooth LE
 (pairing, typing, three host slots, reconnection, 2026-12-11).
 

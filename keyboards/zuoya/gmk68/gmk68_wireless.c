@@ -603,6 +603,20 @@ static link_status_t link_status(void) {
 /* Interface.                                                                */
 /*===========================================================================*/
 
+bool gmk68_wireless_radio_quiet(void) {
+#ifdef GMK68_2P4G_ENABLE
+    if (gmk68_link_state() != GMK68_LINK_OFF) {
+        return false;
+    }
+#endif
+#ifdef GMK68_BLE_ENABLE
+    if (!gmk68_ble_quiet()) {
+        return false;
+    }
+#endif
+    return true;
+}
+
 void gmk68_wireless_set_sleep(bool sleep) {
     if (sleep == radio_sleep) {
         return;

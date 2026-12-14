@@ -519,28 +519,45 @@ failing that the level uses a nominal 3.3 V reference (`via_test.py power` shows
 **Power saving, only on battery** (GPIO30 low and USB not configured; with USB power nothing changes):
 * The CPU sleeps between scans: QMK's main loop never waits for anything, so the CPU ran flat out; on battery it now
   sleeps a tick (about 1 ms) each time round, and ChibiOS's idle thread waits for an interrupt (WFI, QMK's default
-  `CORTEX_ENABLE_WFI_IDLE`), with the radio, USB and the tick as wake-ups. Plain WFI: the platform's deep sleep
-  (`PLATFORM_CFG_POWER_SAVING`) stays off, and nothing in the port sets SLEEPDEEP.
+  `CORTEX_ENABLE_WFI_IDLE`), with the radio, USB and the tick as wake-ups. Plain WFI until the radio sleeps; then
+  the chip deep sleeps (below).
 * The LED chain's power (GPIO27 and GPIO18) is cut whenever nothing is lit: lighting off with no Caps Lock indicator
   or battery display. Even dark, the 68 LEDs draw some tens of mA. RGB Matrix stays as set.
 * After 2 minutes without a key (`GMK68_LIGHTS_IDLE_MS`): lighting and the LEDs' power off, the loop sleeps 4 ticks.
   The next key brings them back (and is typed).
 * After 10 minutes (`GMK68_SLEEP_IDLE_MS`): the radio sleeps too. Bluetooth disconnects and waits for a key, as
   after the host leaves; 2.4 GHz stops its link (as on a mode switch, which keeps the pairing). The loop sleeps 16
-  ticks. The next key reconnects; that key isn't typed.
+  ticks. The next key reconnects; that key isn't typed. Two seconds later, with nothing on the radio, the chip
+  deep sleeps (below).
 * Bluetooth asks for a 15 ms connection interval with a peripheral latency of 20 (was 7.5-15 ms, no latency): idle,
   the keyboard answers only every 21st connection event (315 ms); keys still go at the next event. Within Apple's
   rules (interval 15 ms, latency up to 30, interval x (latency + 1) up to 2 s, timeout over 3 times that). The cost:
   Caps Lock's LED may follow the host up to 0.3 s late.
 
-**Not done: deep sleep.** The stock firmware, once it sleeps, sets the rows as outputs driven high and the columns as
-inputs pulled down with a wake-up on a high level (`GIO_EnableDeepSleepWakeupSource()`; deep sleep wakes from GPIO
-0-17, 21-25 and 29-37, which covers all 18 columns; the platform's shutdown mode wakes only from 8 pins, 5 of them
-columns), keeps them with the retention groups, turns on the platform's power saving and initialises the peripherals
-again on each wake-up (`on_deep_sleep_wakeup`). In the port that means handling the platform's sleep callbacks
-(`PLATFORM_CB_EVT_QUERY_DEEP_SLEEP_ALLOWED`, `ON_DEEP_SLEEP_WAKEUP`), keeping the ChibiOS tick right across a sleep,
-and restoring the USB, key scanner, timers and pins: the port's to-do item 3. It is the next step for battery life,
-tested on the keyboard step by step.
+**Deep sleep (2026-12-14).** As the stock firmware does it: once the radio sleeps (state SLEEP for
+`GMK68_DEEP_GRACE_MS`, 2 s; no Bluetooth connection, advertising or pending request; 2.4 GHz link off; no battery
+display; no VBUS), `chip_sleep()` in gmk68_power.c:
+* stops the key scanner, the ADC and USB; drives the rows high and pulls the columns down, each column a deep sleep
+  wake-up source on a high level (`GIO_EnableDeepSleepWakeupSource()`; deep sleep wakes from GPIO 0-17, 21-25 and
+  29-37, which covers all 18 columns) and a GPIO interrupt on a rising edge; GPIO30 (VBUS) the same on a rising edge;
+* turns on the port's power saving (`ing916PowerStart()`, the port's ing916_power.c: the idle thread hands its idle
+  time to the platform, which deep sleeps between timers; the keyboard's chconf.h sets the idle hook and a 1 KB idle
+  stack) with the clock reduction off, and the BLE host thread's idle wait raised to 1 s
+  (`ing916BleSetIdleTicks()`);
+* waits for a key or VBUS (the wake-up callback or the GPIO interrupt signals the main loop; it also looks every
+  `GMK68_DEEP_CHECK_MS`, 1 s, and stops if the radio is wanted);
+* then turns the power saving off and starts the scanner, LED driver and USB again; the ADC starts with the next
+  measurement. The key goes through the scanner and QMK as before (it wakes the radio, and isn't typed).
+
+The platform refuses deep sleep while a key is down or VBUS is there (`chip_prepare()`). Counters: `via_test.py
+power` (chip sleeps, time, wakes by key, USB or radio; the port's sleeps, deep sleeps, time asleep, last wake-up
+source). A trace of the last chip sleep, kept across a reset in `.ram0`: `via_test.py trace`.
+
+Results (sleep test image, `GMK68_SLEEP_IDLE_MS` 60 s, on battery, Bluetooth): a key and plugging the cable both
+wake it, the lights come back and USB enumerates; 3 sleeps, 143 platform sleeps of up to 1020 ticks, all deep,
+93.0 s asleep of 93.4 s. The first try hung at once (a replug after 10 s reset it): the chip slept in the same
+loop that entered SLEEP, right at the unplug, while the keyboard was switching to Bluetooth and the LEDs were still
+powered. With the 2 s grace (and pending Bluetooth requests counted as radio activity) the same case works.
 
 **The BLE host thread (port to-do item 2, results below):** with the noos bundle, the platform's controller runs when the host
 thread calls `platform_controller_run()`, which the port does before each wait for a host message; idle, the

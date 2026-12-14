@@ -18,3 +18,7 @@ void gmk68_wireless_indicators(void);
 /* Radio sleep (gmk68_power.c, on battery after a long idle): Bluetooth
  * disconnects and waits for a key, the 2.4 GHz link stops. */
 void gmk68_wireless_set_sleep(bool sleep);
+
+/* Nothing on the radio: no Bluetooth connection or advertising, the 2.4 GHz
+ * link off. The chip may then deep sleep (gmk68_power.c). */
+bool gmk68_wireless_radio_quiet(void);

@@ -27,6 +27,7 @@
 #include "peripheral_keyscan.h"
 #include "peripheral_pinctrl.h"
 #include "peripheral_sysctrl.h"
+#include "peripheral_gpio.h"
 
 /* Scanner clock: the slow clock (24 MHz) divided by this. */
 #ifndef GMK68_KEYSCAN_CLK_DIV
@@ -182,7 +183,21 @@ static bool keyscan_poll(void) {
     return done;
 }
 
+static void keyscan_start(void);
+
 void matrix_init_custom(void) {
+    keyscan_start();
+
+    /* Scan for a while before QMK's first read, so bootmagic sees the keys
+     * held at power-up. */
+    last_end       = timer_read32();
+    uint32_t start = timer_read32();
+    while (timer_elapsed32(start) < GMK68_KEYSCAN_STARTUP_MS) {
+        keyscan_poll();
+    }
+}
+
+static void keyscan_start(void) {
     static KEYSCAN_InColList  cols[MATRIX_COLS];
     static KEYSCAN_OutRowList rows[MATRIX_ROWS];
     int                       ncols = 0, nrows = 0;
@@ -223,14 +238,66 @@ void matrix_init_custom(void) {
         .debounce_counter  = GMK68_KEYSCAN_DEBOUNCE,
     };
     KEYSCAN_Initialize(&set);
+}
 
-    /* Scan for a while before QMK's first read, so bootmagic sees the keys
-     * held at power-up. */
-    last_end       = timer_read32();
-    uint32_t start = timer_read32();
-    while (timer_elapsed32(start) < GMK68_KEYSCAN_STARTUP_MS) {
-        keyscan_poll();
+/* Sleep (gmk68_power.c): the scanner stops and the matrix becomes a wake-up
+ * source, as the stock firmware sets it (matrix_gpio_sleep_config and
+ * matrix_gpio_wake_config): every row driven high, every column an input
+ * pulled down, so that any key pulls its column high. The columns raise a
+ * GPIO interrupt on a rising edge (a plain sleep) and wake the chip from deep
+ * sleep while high. */
+void gmk68_matrix_sleep(void) {
+    KEYSCAN_SetScannerEn(0);
+    for (uint8_t r = 0; r < MATRIX_ROWS; r++) {
+        if (row_pins[r] != NO_PIN) {
+            uint8_t pad = chip_pad(row_pins[r]);
+            PINCTRL_SetPadMux(pad, IO_SOURCE_GPIO);
+            PINCTRL_Pull(pad, PINCTRL_PULL_DISABLE);
+            GIO_WriteValue((GIO_Index_t)pad, 1);
+            GIO_SetDirection((GIO_Index_t)pad, GIO_DIR_OUTPUT);
+        }
     }
+    for (uint8_t c = 0; c < MATRIX_COLS; c++) {
+        if (col_pins[c] != NO_PIN) {
+            uint8_t pad = chip_pad(col_pins[c]);
+            PINCTRL_SetPadMux(pad, IO_SOURCE_GPIO);
+            PINCTRL_Pull(pad, PINCTRL_PULL_DOWN);
+            GIO_SetDirection((GIO_Index_t)pad, GIO_DIR_INPUT);
+            GIO_ConfigIntSource((GIO_Index_t)pad, GIO_INT_EN_LOGIC_HIGH_OR_RISING_EDGE, GIO_INT_EDGE);
+            GIO_EnableDeepSleepWakeupSource((GIO_Index_t)pad, 1, GIO_WAKEUP_MODE_HIGH_LEVEL, PINCTRL_PULL_DOWN);
+        }
+    }
+}
+
+/* A key is down (the matrix as set by gmk68_matrix_sleep()). */
+bool gmk68_matrix_any_pressed(void) {
+    for (uint8_t c = 0; c < MATRIX_COLS; c++) {
+        if (col_pins[c] != NO_PIN && GIO_ReadValue((GIO_Index_t)chip_pad(col_pins[c]))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Back from sleep: the scanner again, which also takes the pads back. A key
+ * held since the wake-up is seen once the scanner has debounced it. */
+void gmk68_matrix_wake(void) {
+    for (uint8_t c = 0; c < MATRIX_COLS; c++) {
+        if (col_pins[c] != NO_PIN) {
+            uint8_t pad = chip_pad(col_pins[c]);
+            GIO_EnableDeepSleepWakeupSource((GIO_Index_t)pad, 0, 0, PINCTRL_PULL_DOWN);
+            GIO_ConfigIntSource((GIO_Index_t)pad, 0, GIO_INT_EDGE);
+        }
+    }
+    for (uint8_t r = 0; r < MATRIX_ROWS; r++) {
+        if (row_pins[r] != NO_PIN) {
+            GIO_SetDirection((GIO_Index_t)chip_pad(row_pins[r]), GIO_DIR_INPUT);
+        }
+    }
+    keyscan_start();
+    in_cycle = false;
+    entries  = 0;
+    last_end = timer_read32();
 }
 
 bool matrix_scan_custom(matrix_row_t current_matrix[]) {

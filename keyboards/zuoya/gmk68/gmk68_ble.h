@@ -45,6 +45,10 @@ gmk68_ble_state_t gmk68_ble_state(void);
 /* Off, and nothing on the radio: 2.4 GHz may take it. */
 bool gmk68_ble_idle(void);
 
+/* Nothing on the radio (no connection, no advertising), on or off, and no
+ * request pending that could start it. */
+bool gmk68_ble_quiet(void);
+
 uint8_t gmk68_ble_leds(void);
 
 /* Radio sleep: disconnect, and advertise again only on a key press. */

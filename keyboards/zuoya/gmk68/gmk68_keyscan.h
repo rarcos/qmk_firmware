@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /* Key scanner counters (matrix.c), for keymaps and debuggers. */
@@ -15,3 +16,9 @@ typedef struct {
 } gmk68_keyscan_stats_t;
 
 extern gmk68_keyscan_stats_t gmk68_keyscan_stats;
+
+/* Sleep (gmk68_power.c): the matrix as a wake-up source instead of the
+ * scanner, and back. */
+void gmk68_matrix_sleep(void);
+void gmk68_matrix_wake(void);
+bool gmk68_matrix_any_pressed(void);

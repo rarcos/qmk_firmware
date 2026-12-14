@@ -20,9 +20,14 @@
  *    GMK68_LIGHTS_IDLE_MS (the lighting comes back with the next key);
  *  - after GMK68_SLEEP_IDLE_MS without keys the radio sleeps too: Bluetooth
  *    disconnects and waits for a key (gmk68_ble.c), the 2.4 GHz link stops;
- *    the next key reconnects (that key itself is lost).
- * The chip itself doesn't sleep yet (the platform's deep sleep powers down
- * the peripherals QMK uses; see wireless.md).
+ *    the next key reconnects (that key itself is lost);
+ *  - once the radio is quiet too (no connection, no advertising), the chip
+ *    sleeps: the key scanner stops, the matrix and the USB cable's VBUS
+ *    (GPIO30) become wake-up sources, and the main loop waits for them
+ *    while the platform (the port's ing916_power.c) puts the chip into deep
+ *    sleep between timers. A key or the cable wakes it: the scanner, ADC,
+ *    LED driver and USB start again, and the key goes through QMK as above.
+ *    The stock firmware sleeps the same way (decompiled/README.md).
  *
  * Fn + B (or QK_KB_1, VIA 0x7E01) shows the level on the number row for
  * 3 s: one key per 10 %, green above 50 %, yellow above 20 %, red below;
@@ -38,7 +43,16 @@
 #if defined(GMK68_2P4G_ENABLE) && !defined(GMK68_2P4G_CLOSED_LIB)
 #    include "ing916_2p4g.h"
 #endif
+#include "ing916_power.h"
+#include "ing916_irq.h"
+#include "peripheral_gpio.h"
+#include "peripheral_pinctrl.h"
+#ifdef WS2812_VENDOR
+#    include "ws2812.h"
+#endif
 #include "gmk68_power.h"
+#include "gmk68_keyscan.h"
+#include "gmk68_radio.h"
 #include "gmk68_wireless.h"
 #ifdef GMK68_BLE_ENABLE
 #    include "gmk68_ble.h"
@@ -59,10 +73,17 @@
 #ifndef GMK68_BATTERY_FULL_MV
 #    define GMK68_BATTERY_FULL_MV 4100U
 #endif
+#ifndef GMK68_DEEP_CHECK_MS
+#    define GMK68_DEEP_CHECK_MS 1000U /* asleep: how often the main loop looks round */
+#endif
+#ifndef GMK68_DEEP_GRACE_MS
+#    define GMK68_DEEP_GRACE_MS 2000U /* awake after a wake-up before sleeping again */
+#endif
 #define BATTERY_FIRST_MS 1000U /* after start-up */
 #define BATTERY_SHOW_MS 3000U
 
 #define USB_POWER_PIN GP30
+#define USB_POWER_PAD 30U /* the same, as the chip numbers it */
 #define CHARGE_PIN GP23
 #define ADC_BATTERY_CH 4U
 #define ADC_SAMPLES 15U
@@ -103,6 +124,68 @@ static gmk68_power_state_t state = GMK68_POWER_ACTIVE;
 static uint32_t            lights_off_count, sleep_count;
 static uint32_t            main_loops;
 static bool                battery_key_held;
+static bool                chip_sleep_done; /* the GPIO interrupts are registered */
+static uint32_t            chip_sleep_left; /* when the chip last left its sleep */
+static uint32_t            chip_sleep_count, chip_sleep_ms, chip_wake_key, chip_wake_usb, chip_wake_radio;
+static BSEMAPHORE_DECL(chip_wake, true);
+static uint32_t            sleep_since; /* when the SLEEP state began */
+
+/* Trace of the chip's sleep, for debugging: in .ram0, which start-up
+ * doesn't clear, so that what a hang left can be read after the reset
+ * (via_test.py trace). Left as found at boot; cleared and restarted each
+ * time the chip goes to sleep. Each entry: point << 24 | value (24 bits).
+ * Points 1-10 are the port's (ING916_POWER_TP_*), 20 and up these. */
+#define TRACE_MAGIC 0x47534C50U /* "GSLP" */
+#define TRACE_LEN 128U
+static volatile struct {
+    uint32_t magic, count, boots;
+    uint32_t e[TRACE_LEN];
+} chip_tr __attribute__((section(".ram0")));
+static bool trace_on;
+
+enum {
+    TP_ENTER = 20,  /* value: timer ms (as are the others, unless noted) */
+    TP_USB_STOPPED, /* value: the USB state before */
+    TP_WAKE_SET,
+    TP_STARTED,
+    TP_WAIT, /* each look round */
+    TP_WOKEN, /* value: 1 key, 2 USB, 3 radio */
+    TP_STOPPED,
+    TP_MATRIX_BACK,
+    TP_USB_BACK,
+    TP_GPIO_ISR, /* value: GPIO1 status << 12 | GPIO0 status (low bits) */
+    TP_CB_WAKEUP, /* value: slept, pending */
+};
+
+void gmk68_trace(uint32_t point, uint32_t value) {
+    if (trace_on) {
+        uint32_t i = chip_tr.count;
+        chip_tr.e[i % TRACE_LEN] = (point << 24) | (value & 0xFFFFFFU);
+        chip_tr.count = i + 1U;
+    }
+}
+
+static void trace_boot(void) {
+    if (chip_tr.magic != TRACE_MAGIC) {
+        chip_tr.count = 0U;
+        chip_tr.boots = 0U;
+        chip_tr.magic = TRACE_MAGIC;
+    }
+    chip_tr.boots++;
+}
+
+/* Index 0x7F: count (low 24 bits), boots since the trace began (high 8);
+ * 0x80 + i: entry i of the ring (the oldest is count % TRACE_LEN once it
+ * has wrapped). */
+static uint32_t trace_stat(uint8_t index) {
+    if (chip_tr.magic != TRACE_MAGIC) {
+        return 0xffffffffU;
+    }
+    if (index == 0x7FU) {
+        return (chip_tr.count & 0xFFFFFFU) | (chip_tr.boots << 24);
+    }
+    return chip_tr.e[index - 0x80U];
+}
 
 /*===========================================================================*/
 /* Battery.                                                                  */
@@ -248,9 +331,143 @@ static void set_state(gmk68_power_state_t s) {
     }
     if (s == GMK68_POWER_SLEEP) {
         sleep_count++;
+        sleep_since = timer_read32();
     }
     gmk68_wireless_set_sleep(s == GMK68_POWER_SLEEP);
     state = s;
+}
+
+/*===========================================================================*/
+/* Chip sleep.                                                               */
+/*===========================================================================*/
+
+/* A key (columns pulled up by the rows) or VBUS: time to wake. Reads
+ * registers only: also called with interrupts masked, from the platform's
+ * sleep. */
+static bool chip_wake_pending(void) {
+    return gmk68_matrix_any_pressed() || gpio_read_pin(USB_POWER_PIN);
+}
+
+/* Interrupts masked, inside the platform's sleep procedure. The deep sleep
+ * is refused while a key is down or VBUS is there (both would wake the chip
+ * at once); after a sleep, deep or not, the main loop is told when either
+ * is. */
+static bool chip_prepare(void) {
+    return !chip_wake_pending();
+}
+
+static void chip_wakeup(bool slept) {
+    bool pending = chip_wake_pending();
+
+    gmk68_trace(TP_CB_WAKEUP, (slept ? 1U : 0U) | (pending ? 2U : 0U));
+    if (pending) {
+        chBSemSignalI(&chip_wake);
+    }
+}
+
+static const ing916_power_config_t chip_sleep_cfg = {chip_prepare, chip_wakeup};
+
+/* A column's rising edge, or VBUS's, while the chip sleeps without deep
+ * sleep (the platform chooses, by the next timer). */
+static ING916_IRQ_HANDLER(chip_gpio_isr) {
+    (void)user_data;
+    OSAL_IRQ_PROLOGUE();
+    gmk68_trace(TP_GPIO_ISR, (APB_GPIO1->IntStatus << 12) | (APB_GPIO0->IntStatus & 0xFFFU));
+    GIO_ClearAllIntStatus();
+    osalSysLockFromISR();
+    chBSemSignalI(&chip_wake);
+    osalSysUnlockFromISR();
+    OSAL_IRQ_EPILOGUE();
+    return 0U;
+}
+
+static bool chip_sleep_allowed(void) {
+    return state == GMK68_POWER_SLEEP && timer_elapsed32(sleep_since) >= GMK68_DEEP_GRACE_MS && !show_battery && !gpio_read_pin(USB_POWER_PIN) && gmk68_radio_ready() && gmk68_wireless_radio_quiet() && timer_elapsed32(chip_sleep_left) >= GMK68_DEEP_GRACE_MS;
+}
+
+/* Main thread, in the SLEEP state with the radio quiet: sleeps until a key,
+ * VBUS, or the radio wants the chip. */
+static void chip_sleep(void) {
+    uint32_t start = timer_read32();
+    uint32_t woken = 0U;
+
+    chip_tr.count = 0U;
+    trace_on      = true;
+    gmk68_trace(TP_ENTER, start);
+    if (!chip_sleep_done) {
+        chip_sleep_done = true;
+        ing916IrqRegister(PLATFORM_CB_IRQ_GPIO0, chip_gpio_isr, NULL);
+        ing916IrqRegister(PLATFORM_CB_IRQ_GPIO1, chip_gpio_isr, NULL);
+    }
+    chip_sleep_count++;
+
+    /* What deep sleep powers down: stopped here, started again after. The
+     * LEDs are unpowered already (gmk68_power_leds_needed()). */
+    if (adc_ready) {
+        adcStop(&ADCD1);
+        adc_ready = false; /* started again by the next measurement */
+    }
+    {
+        uint32_t usb_state = USB_DRIVER.state;
+        usbDisconnectBus(&USB_DRIVER);
+        usbStop(&USB_DRIVER);
+        gmk68_trace(TP_USB_STOPPED, usb_state);
+    }
+
+    /* The wake-up sources. */
+    chBSemReset(&chip_wake, true);
+    gmk68_matrix_sleep();
+    GIO_ConfigIntSource((GIO_Index_t)USB_POWER_PAD, GIO_INT_EN_LOGIC_HIGH_OR_RISING_EDGE, GIO_INT_EDGE);
+    (void)GIO_EnableDeepSleepWakeupSource((GIO_Index_t)USB_POWER_PAD, 1, GIO_WAKEUP_MODE_RISING_EDGE, PINCTRL_PULL_DISABLE);
+    GIO_ClearAllIntStatus();
+    gmk68_trace(TP_WAKE_SET, timer_read32());
+
+    /* The BLE host thread wakes up as rarely as the main loop; the clock
+     * stays at full speed while the chip sleeps, as tested (ds deep, the
+     * port's ING916-haltest). */
+    ing916BleSetIdleTicks(TIME_MS2I(GMK68_DEEP_CHECK_MS));
+    platform_config(PLATFORM_CFG_AUTO_REDUCE_CLOCK_FREQ, PLATFORM_CFG_DISABLE);
+    ing916PowerStart(&chip_sleep_cfg);
+    gmk68_trace(TP_STARTED, timer_read32());
+
+    while (true) {
+        gmk68_trace(TP_WAIT, timer_read32());
+        if (chip_wake_pending() || chBSemWaitTimeout(&chip_wake, TIME_MS2I(GMK68_DEEP_CHECK_MS)) == MSG_OK) {
+            if (gpio_read_pin(USB_POWER_PIN)) {
+                chip_wake_usb++;
+                woken = 2U;
+            } else {
+                chip_wake_key++;
+                woken = 1U;
+            }
+            break;
+        }
+        if (!gmk68_wireless_radio_quiet()) {
+            chip_wake_radio++;
+            woken = 3U;
+            break;
+        }
+    }
+    gmk68_trace(TP_WOKEN, woken);
+
+    ing916PowerStop();
+    gmk68_trace(TP_STOPPED, timer_read32());
+    platform_config(PLATFORM_CFG_AUTO_REDUCE_CLOCK_FREQ, PLATFORM_CFG_ENABLE);
+    ing916BleSetIdleTicks((sysinterval_t)ING916_BLE_HOST_IDLE_TICKS);
+
+    (void)GIO_EnableDeepSleepWakeupSource((GIO_Index_t)USB_POWER_PAD, 0, 0, PINCTRL_PULL_DISABLE);
+    GIO_ConfigIntSource((GIO_Index_t)USB_POWER_PAD, 0, GIO_INT_EDGE);
+    gmk68_matrix_wake();
+    GIO_ClearAllIntStatus();
+    gmk68_trace(TP_MATRIX_BACK, timer_read32());
+#ifdef WS2812_VENDOR
+    ws2812_init();
+#endif
+    restart_usb_driver(&USB_DRIVER);
+    gmk68_trace(TP_USB_BACK, timer_read32());
+
+    chip_sleep_ms += timer_elapsed32(start);
+    chip_sleep_left = timer_read32();
 }
 
 /*===========================================================================*/
@@ -260,6 +477,7 @@ static void set_state(gmk68_power_state_t s) {
 void gmk68_power_init(void) {
     gpio_set_pin_input(USB_POWER_PIN);
     gpio_set_pin_input_high(CHARGE_PIN);
+    trace_boot();
     last_measure = timer_read32() - GMK68_BATTERY_PERIOD_MS + BATTERY_FIRST_MS;
 }
 
@@ -283,9 +501,13 @@ void gmk68_power_task(void) {
         set_state(GMK68_POWER_SLEEP);
     }
     if (!usb) {
-        /* Let the CPU stop until the next tick (or interrupt); idle longer
-         * while nothing is happening. */
-        chThdSleep((sysinterval_t)(state == GMK68_POWER_ACTIVE ? 1U : state == GMK68_POWER_LIGHTS_OFF ? 4U : 16U));
+        if (chip_sleep_allowed()) {
+            chip_sleep();
+        } else {
+            /* Let the CPU stop until the next tick (or interrupt); idle
+             * longer while nothing is happening. */
+            chThdSleep((sysinterval_t)(state == GMK68_POWER_ACTIVE ? 1U : state == GMK68_POWER_LIGHTS_OFF ? 4U : 16U));
+        }
     }
 }
 
@@ -385,6 +607,9 @@ gmk68_power_state_t gmk68_power_state(void) {
 uint32_t gmk68_power_stat(uint8_t index) {
     const ing916_ble_host_stats_t *h = ing916BleHostStats();
 
+    if (index >= 0x7FU) {
+        return trace_stat(index);
+    }
     switch (index) {
         case GMK68_PWR_ST_BATTERY_MV:
             return battery_mv;
@@ -444,6 +669,45 @@ uint32_t gmk68_power_stat(uint8_t index) {
         case GMK68_PWR_ST_2P4G_HEAP_AT_LEAVE:
             return ing916_2p4g_get_stats()->heap_at_leave;
 #endif
+        case GMK68_PWR_ST_CHIP_SLEEPS:
+            return chip_sleep_count;
+        case GMK68_PWR_ST_CHIP_SLEEP_MS:
+            return chip_sleep_ms;
+        case GMK68_PWR_ST_CHIP_WAKE_KEY:
+            return chip_wake_key;
+        case GMK68_PWR_ST_CHIP_WAKE_USB:
+            return chip_wake_usb;
+        case GMK68_PWR_ST_CHIP_WAKE_RADIO:
+            return chip_wake_radio;
+        case GMK68_PWR_ST_PS_SLEEPS:
+        case GMK68_PWR_ST_PS_DEEP_SLEEPS:
+        case GMK68_PWR_ST_PS_REFUSED:
+        case GMK68_PWR_ST_PS_MS_ASLEEP:
+        case GMK68_PWR_ST_PS_WAKE_GPIO:
+        case GMK68_PWR_ST_PS_WAKE_OTHER:
+        case GMK68_PWR_ST_PS_IRQS_LOST:
+        case GMK68_PWR_ST_PS_MAX_TICKS: {
+            ing916_power_stats_t ps;
+            ing916PowerGetStats(&ps, false);
+            switch (index) {
+                case GMK68_PWR_ST_PS_SLEEPS:
+                    return ps.sleeps;
+                case GMK68_PWR_ST_PS_DEEP_SLEEPS:
+                    return ps.deep_sleeps;
+                case GMK68_PWR_ST_PS_REFUSED:
+                    return ps.refused;
+                case GMK68_PWR_ST_PS_MS_ASLEEP:
+                    return (uint32_t)(ps.us_slept / 1000U);
+                case GMK68_PWR_ST_PS_WAKE_GPIO:
+                    return ps.wake_gpio;
+                case GMK68_PWR_ST_PS_WAKE_OTHER:
+                    return ps.wake_other;
+                case GMK68_PWR_ST_PS_IRQS_LOST:
+                    return ps.irqs_lost;
+                default:
+                    return ps.max_ticks;
+            }
+        }
         default:
             return 0xffffffffU;
     }

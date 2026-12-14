@@ -738,8 +738,9 @@ static void reject(uint8_t why) {
     disconnect();
 }
 
+static bool was_on; /* req_on as reconcile() last acted on it */
+
 static void reconcile(void) {
-    static bool was_on;
     uint32_t    t = now_ms();
     adv_kind_t  want;
     bool        bonded;
@@ -1191,6 +1192,19 @@ bool gmk68_ble_idle(void) {
     bool disabling = adv_disabling && TIME_I2MS(chVTTimeElapsedSinceX(adv_disable_time)) < ADV_DISABLE_WAIT_MS;
 
     return !req_on && (!host_ready || (conn == HCI_CON_HANDLE_INVALID && adv_kind == ADV_NONE && !disabling));
+}
+
+bool gmk68_ble_quiet(void) {
+    bool disabling = adv_disabling && TIME_I2MS(chVTTimeElapsedSinceX(adv_disable_time)) < ADV_DISABLE_WAIT_MS;
+
+    if (!host_ready) {
+        return !req_on; /* starting: not quiet until it has settled */
+    }
+    /* A request reconcile() hasn't acted on yet may start the radio. */
+    if (req_on != was_on || req_wake || req_sleep_seq != sleep_seq_done || req_slot != cur_slot || req_pair_seq != pair_seq_done || req_unpair_seq != unpair_seq_done) {
+        return false;
+    }
+    return conn == HCI_CON_HANDLE_INVALID && adv_kind == ADV_NONE && !disabling;
 }
 
 uint8_t gmk68_ble_leds(void) {
