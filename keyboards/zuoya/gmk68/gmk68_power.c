@@ -35,6 +35,10 @@
 #include "peripheral_adc.h"
 #include "peripheral_sysctrl.h"
 #include "ing916_gen_os.h"
+#include "ll_api.h"
+#if defined(GMK68_2P4G_ENABLE) && !defined(GMK68_2P4G_CLOSED_LIB)
+#    include "ing916_2p4g.h"
+#endif
 #include "gmk68_power.h"
 #include "gmk68_wireless.h"
 #ifdef GMK68_BLE_ENABLE
@@ -211,6 +215,10 @@ static void battery_update(void) {
 /*===========================================================================*/
 /* Power saving.                                                             */
 /*===========================================================================*/
+
+bool gmk68_power_vbus(void) {
+    return gpio_read_pin(USB_POWER_PIN);
+}
 
 bool gmk68_power_usb_powered(void) {
     return gpio_read_pin(USB_POWER_PIN) || USB_DRIVER.state == USB_ACTIVE;
@@ -429,6 +437,20 @@ uint32_t gmk68_power_stat(uint8_t index) {
             return main_loops;
         case GMK68_PWR_ST_UPTIME_MS:
             return timer_read32();
+        case GMK68_PWR_ST_LL_HEAP_FREE:
+            return (uint32_t)ll_get_heap_free_size();
+#if defined(GMK68_2P4G_ENABLE) && !defined(GMK68_2P4G_CLOSED_LIB)
+        case GMK68_PWR_ST_2P4G_ENTERS:
+            return ing916_2p4g_get_stats()->enters;
+        case GMK68_PWR_ST_2P4G_LEAVES:
+            return ing916_2p4g_get_stats()->leaves;
+        case GMK68_PWR_ST_2P4G_ALLOC_FAILS:
+            return ing916_2p4g_get_stats()->alloc_fails;
+        case GMK68_PWR_ST_2P4G_HEAP_AT_ENTER:
+            return ing916_2p4g_get_stats()->heap_at_enter;
+        case GMK68_PWR_ST_2P4G_HEAP_AT_LEAVE:
+            return ing916_2p4g_get_stats()->heap_at_leave;
+#endif
         default:
             return 0xffffffffU;
     }

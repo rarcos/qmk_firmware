@@ -12,7 +12,9 @@ GMK68 and pairs with the GMK68's dongle, tested 2026-12-05), the GMK68's own V10
 
 * **Bluetooth** uses the INGCHIPS platform's BLE stack (the closed binary below the app, `noos_mini` v2.3.39): GAP
   advertising, a GATT server, the Security Manager and connection parameter updates, all through documented APIs.
-* **2.4 GHz is not BLE.** It is INGCHIPS's own proprietary 2.4G mode, from their library `BLE_2P4G_Switch.lib`
+* **2.4 GHz is not BLE.** It is INGCHIPS's own proprietary 2.4G mode, driven by the ChibiOS port's open driver
+  (`ing916_2p4g.c`, from the hardware description in the port's `docs/ING916_2P4G.md`, 2026-12-14). Before that it
+  ran on INGCHIPS's library `BLE_2P4G_Switch.lib`
   (`ing_2p4g.h`, published in [ingchips/ing_2_4g_ref_imp](https://github.com/ingchips/ing_2_4g_ref_imp) as a
   precompiled Keil library with no licence file). The library is linked into the app, part of it copied to RAM, and
   it programs the chip's link-layer engine (registers at 0x40110000, not in the SDK headers) directly. It isn't part of
@@ -615,4 +617,37 @@ the keyboard off, then hold Esc while plugging USB in: bootmagic enters the boot
 * 2026-12-13: the LEDs of Left, Down and Right (65-67, the end of the chain) stay dark with every image, v4
   included (it lit them before), while the others are fine; sending 4 extra LEDs after the chain changes nothing.
   Not the firmware: a bad solder joint on one of those LEDs; resoldering it fixed all three.
+
+## The open 2.4 GHz driver (2026-12-14)
+
+The ChibiOS port now has its own driver for the proprietary 2.4 GHz mode, `os/various/ingchips/ing916_2p4g.c`,
+written from a hardware description of the mode (`docs/ING916_2P4G.md` in the port: the link-layer and RF registers,
+values, order and timing, the descriptor and buffer layouts, and the API behaviour the GMK68 driver uses), which was
+taken from INGCHIPS's library. It replaces the library for the master side: entering and leaving the mode, channel,
+access address and TX power, acknowledged transfers, the interrupt (it installs the RAM vector table itself) and the
+reply. `GMK68_2P4G=yes` builds 2.4 GHz on it; `GMK68_2P4G_LIB_DIR` still builds on the library, through the same small
+adapter in `gmk68_2p4g_link.c`.
+
+Differences from the library: every wait on the radio is bounded (the transfer start runs with interrupts masked);
+the buffers are allocated from the controller heap on every entry and freed on exit, before `btstack_reset()` (the
+library allocates once and keeps using memory the reset returned to the controller); and the end-of-transfer status
+is cleared before the event callback.
+
+**Results (v8-v10 images, VIA, Bluetooth and 2.4 GHz):** pairing with the dongle, typing, Caps Lock from the host, and
+19 switches between 2.4 GHz and Bluetooth with typing on both and a Bluetooth pairing after them, all fine. The
+controller heap has 1748 bytes free before the driver's 1324-byte allocation, and the same after it frees them
+(`via_test.py power`: `BLE controller heap free` and the `2.4G` counters).
+
+Fixed on the way (not the driver):
+* Caps Lock's LED after switching from Bluetooth to 2.4 GHz: the dongle's `a0 <leds>` was dropped while the keyboard
+  searched for the dongle, and the state was reset at the end of every session. It is now taken during the search
+  and kept across sessions with the same dongle.
+* On battery, in auto mode after USB had been used, the lights went off and on with every key press: a remote
+  wake-up marks the USB driver active without a host, the bus suspends again, and so on, and the keyboard never
+  decided it was unplugged. The USB suspend handling now runs only with VBUS present (GP30).
+
+Seen once with the v9 image: BT-1 pairing failed twice after 2.4 GHz typing (no connection attempt reached the
+keyboard: no connections, security failures or rejections in the counters), then BT-2 and BT-1 paired; and about a
+minute earlier the keyboard restarted through the bootloader (a crash rescue; the record is lost in the bootloader).
+Not reproduced with v10.
 

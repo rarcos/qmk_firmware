@@ -1,9 +1,11 @@
 // Copyright 2026 Ricardo Arcos
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-/* 2.4 GHz link to the GMK68's stock USB dongle (36b0:3002), on INGCHIPS's 2.4G
- * library (BLE_2P4G_Switch.lib, which has no licence: it is linked from a local
- * copy, see post_rules.mk, and is not part of QMK).
+/* 2.4 GHz link to the GMK68's stock USB dongle (36b0:3002), on the ChibiOS
+ * port's open driver for INGCHIPS's proprietary 2.4 GHz mode (ing916_2p4g.h),
+ * or, built with GMK68_2P4G_LIB_DIR, on INGCHIPS's 2.4G library
+ * (BLE_2P4G_Switch.lib, which has no licence: it is linked from a local copy,
+ * see post_rules.mk, and is not part of QMK).
  *
  * The protocol is the stock firmware's (wireless.md has the details and how it
  * was tested):
@@ -37,7 +39,6 @@
 #include "platform_api.h"
 #include "ing916_gen_os.h"
 #include "ing916_irq.h"
-#include "ing_2p4g.h"
 #include "gmk68_2p4g_link.h"
 #include "gmk68_radio.h"
 
@@ -51,7 +52,7 @@
 #define TXPOW_LINK 0x3fU
 #define NUM_FREQS 6U
 
-/* Waiting for the library's event (acknowledgement or timeout, ~2 ms). */
+/* Waiting for the radio's event (acknowledgement or timeout, ~2 ms). */
 #define EVENT_TIMEOUT TIME_MS2I(20)
 /* Idle poll while connected: below the dongle's 45 ms receive timeout. */
 #define POLL_INTERVAL TIME_MS2I(8)
@@ -70,7 +71,7 @@
 #define PAIR_TIMEOUT_MS 60000U
 #define PAIR_RESTART_MISSES 300U
 
-/* Frames in a row with no event from the library (or refused): restart the
+/* Frames in a row with no event from the radio (or refused): restart the
  * radio (back to BLE mode and into 2.4G again). */
 #define RADIO_STUCK_FRAMES 100U
 
@@ -85,70 +86,83 @@
 typedef void (*f_btstack_user_runnable)(void *data, uint16_t user_value);
 uint32_t btstack_push_user_runnable(f_btstack_user_runnable fun, void *data, const uint16_t user_value);
 
-/* The library's interrupt entry. */
-extern uint32_t _2P4G_IrqHandler(int irq);
-
 static const uint16_t freqs[NUM_FREQS] = {2405, 2417, 2430, 2445, 2460, 2469};
 
 /*===========================================================================*/
-/* State.                                                                    */
+/* Radio driver.                                                             */
 /*===========================================================================*/
+
+/* The session's radio settings; the rest are fixed (1M PHY, whitening index
+ * 0, CRC_INIT, master). */
+typedef struct {
+    uint32_t addr;
+    uint16_t mhz;
+    uint8_t  txpow;
+} radio_cfg_t;
+
+#ifndef GMK68_2P4G_CLOSED_LIB
+
+#include "ing916_2p4g.h"
+
+typedef ing916_2p4g_rx_t radio_rx_t;
+
+static void radio_hw_init(void) {
+    ing916_2p4g_init();
+}
+
+static void radio_hw_set_event(void (*fn)(void)) {
+    ing916_2p4g_set_callback(ING916_2P4G_CB_EVENT, fn);
+}
+
+static int radio_hw_enter(const radio_cfg_t *c) {
+    const ing916_2p4g_config_t hc = {
+        .role           = ING916_2P4G_MASTER,
+        .phy            = ING916_2P4G_PHY_1M,
+        .mhz            = c->mhz,
+        .access_address = c->addr,
+        .crc_init       = CRC_INIT,
+        .tx_power       = c->txpow,
+        .whitening      = true,
+        .white_index    = 0U,
+        .rx_timeout     = 60U,
+    };
+    return (int)ing916_2p4g_enter(&hc);
+}
+
+static int radio_hw_leave(void) {
+    return (int)ing916_2p4g_leave();
+}
+
+static void radio_hw_set_mhz(uint16_t mhz) {
+    (void)ing916_2p4g_set_mhz(mhz);
+}
+
+static void radio_hw_set_addr(uint32_t addr, uint8_t txpow) {
+    (void)ing916_2p4g_set_access_address(addr);
+    (void)ing916_2p4g_set_tx_power(txpow);
+}
+
+static bool radio_hw_send(uint8_t n, uint8_t *data) {
+    return ing916_2p4g_send(n, data) == ING916_2P4G_OK;
+}
+
+/* From the event callback: 0 and the reply, or an error. */
+static uint8_t radio_hw_reply(radio_rx_t *rx) {
+    ing916_2p4g_clear_event();
+    return (uint8_t)ing916_2p4g_read_reply(rx);
+}
+
+#else /* GMK68_2P4G_CLOSED_LIB */
+
+#include "ing_2p4g.h"
 
 typedef struct {
     uint8_t len;
-    uint8_t data[MAX_PAYLOAD];
-} payload_t;
+    uint8_t data[256];
+} radio_rx_t;
 
-/* Counters, for a debugger (gmk68_2p4g_stats over SWD). */
-typedef struct {
-    uint32_t frames, acks, misses, no_event, start_errors, replies;
-    uint32_t hops, lost, connects, pairings, switch_errors, dropped, restarts;
-    uint32_t addr;
-    uint8_t  state, freq;
-} gmk68_2p4g_stats_t;
-volatile gmk68_2p4g_stats_t gmk68_2p4g_stats;
-#define STATS gmk68_2p4g_stats
-
-/* Requests from the main thread. */
-static thread_t          *link_tp;
-static volatile bool      req_on;
-static volatile bool      req_pair;
-static volatile uint32_t  bond;
-static volatile bool      new_bond;
-static volatile uint32_t  new_bond_addr;
-static volatile uint8_t   state = GMK68_LINK_OFF;
-static volatile uint8_t   host_leds;
-
-/* Report queue (main thread -> link thread), under the kernel lock. The last
- * report of each type is kept too, sent again on every (re)connection so the
- * dongle never keeps a key the keyboard has released. */
-static payload_t queue[QUEUE_LEN];
-static uint8_t   q_head, q_count;
-static payload_t last_report[NUM_TYPES];
-
-/* Library event, from its interrupt callback. */
-static binary_semaphore_t ev_sem;
-static ING2P4G_RxPacket   ev_pkt;
-static volatile uint8_t   ev_status;
-
-/* Session, link thread only. */
-static ING2P4G_Config_t cfg;
-static uint8_t          sn, nesn;
-static payload_t        pending;
-static bool             has_pending;
-static uint8_t          freq_idx;
-static uint8_t          tx_buf[1U + MAX_PAYLOAD];
-static unsigned         radio_fails;
-static bool             radio_stuck;
-
-static void set_state(gmk68_link_state_t s) {
-    state       = (uint8_t)s;
-    STATS.state = (uint8_t)s;
-}
-
-/*===========================================================================*/
-/* What the library imports and GCC doesn't provide.                         */
-/*===========================================================================*/
+/* The library's interrupt entry. */
+extern uint32_t _2P4G_IrqHandler(int irq);
 
 /* Arm Compiler's printf entry and format markers (only its version print
  * uses them), the SDK's pin function select (only its debug pins) and a
@@ -169,10 +183,6 @@ void DelayMS(uint32_t ms) {
     while (platform_get_us_time() < end) {
     }
 }
-
-/*===========================================================================*/
-/* Interrupt table.                                                          */
-/*===========================================================================*/
 
 /* The library takes the link layer's interrupt (exception 28, IRQ 12) in 2.4G
  * mode. ing2p4g_init_dual_mode() points VTOR at __Vectors. The platform's
@@ -208,6 +218,124 @@ static void vectors_install(void) {
     chSysUnlock();
 }
 
+static void radio_hw_init(void) {
+    vectors_install();
+}
+
+static void radio_hw_set_event(void (*fn)(void)) {
+    ing2p4g_set_irq_callback(ING2P4G_CB_EVENT, fn);
+}
+
+static int radio_hw_enter(const radio_cfg_t *c) {
+    static ING2P4G_Config_t lc;
+    lc = (ING2P4G_Config_t){
+        .Mode          = MODE_MASTER,
+        .AccAddr       = c->addr,
+        .PHY           = LLE_PHY_1M,
+        .Channel       = c->mhz,
+        .TXPOW         = c->txpow,
+        .WhiteEn       = 1,
+        .WhiteIdx      = 0,
+        .CRCInit       = CRC_INIT,
+        .TimeOut       = 60,
+        .RxPktIntEn    = 0,
+        .TxPktIntEn    = 0,
+        .AccMatchIntEn = 0,
+        .RxSyncWindow  = 0,
+    };
+    return (int)ing2p4g_switch_to_2G4(&lc);
+}
+
+static int radio_hw_leave(void) {
+    return (int)ing2p4g_switch_to_BLE();
+}
+
+static void radio_hw_set_mhz(uint16_t mhz) {
+    (void)ing2p4g_set_channel(mhz);
+}
+
+static void radio_hw_set_addr(uint32_t addr, uint8_t txpow) {
+    (void)ing2p4g_set_access_address(addr);
+    (void)ing2p4g_set_tx_power(txpow);
+}
+
+static bool radio_hw_send(uint8_t n, uint8_t *data) {
+    return ing2p4g_start_2p4g_tx(n, data) == ING2P4G_SUCCESS;
+}
+
+static uint8_t radio_hw_reply(radio_rx_t *rx) {
+    static ING2P4G_RxPacket pkt;
+    uint8_t                 st;
+
+    ing2p4g_clear_event_int();
+    st = (uint8_t)ing2p4g_get_rx_data(&pkt);
+    rx->len = pkt.DataLen;
+    memcpy(rx->data, pkt.Data, pkt.DataLen);
+    return st;
+}
+
+#endif /* GMK68_2P4G_CLOSED_LIB */
+
+/*===========================================================================*/
+/* State.                                                                    */
+/*===========================================================================*/
+
+typedef struct {
+    uint8_t len;
+    uint8_t data[MAX_PAYLOAD];
+} payload_t;
+
+/* Counters, for a debugger (gmk68_2p4g_stats over SWD). */
+typedef struct {
+    uint32_t frames, acks, misses, no_event, start_errors, replies;
+    uint32_t hops, lost, connects, pairings, switch_errors, dropped, restarts;
+    uint32_t addr;
+    uint8_t  state, freq;
+} gmk68_2p4g_stats_t;
+volatile gmk68_2p4g_stats_t gmk68_2p4g_stats;
+#define STATS gmk68_2p4g_stats
+
+/* Requests from the main thread. */
+static thread_t          *link_tp;
+static volatile bool      req_on;
+static volatile bool      req_pair;
+static volatile uint32_t  bond;
+static volatile bool      new_bond;
+static volatile uint32_t  new_bond_addr;
+static volatile uint8_t   state = GMK68_LINK_OFF;
+/* The host's LED state, from the dongle's a0 <leds>. The dongle sends it when
+ * it changes (it may come while the keyboard is still searching), so it is
+ * kept across sessions with the same dongle. */
+static volatile uint8_t   host_leds;
+static uint32_t           host_leds_bond;
+
+/* Report queue (main thread -> link thread), under the kernel lock. The last
+ * report of each type is kept too, sent again on every (re)connection so the
+ * dongle never keeps a key the keyboard has released. */
+static payload_t queue[QUEUE_LEN];
+static uint8_t   q_head, q_count;
+static payload_t last_report[NUM_TYPES];
+
+/* Radio event, from the driver's interrupt callback. */
+static binary_semaphore_t ev_sem;
+static radio_rx_t         ev_pkt;
+static volatile uint8_t   ev_status;
+
+/* Session, link thread only. */
+static radio_cfg_t      cfg;
+static uint8_t          sn, nesn;
+static payload_t        pending;
+static bool             has_pending;
+static uint8_t          freq_idx;
+static uint8_t          tx_buf[1U + MAX_PAYLOAD];
+static unsigned         radio_fails;
+static bool             radio_stuck;
+
+static void set_state(gmk68_link_state_t s) {
+    state       = (uint8_t)s;
+    STATS.state = (uint8_t)s;
+}
+
 /*===========================================================================*/
 /* Radio start and mode switches.                                            */
 /*===========================================================================*/
@@ -221,10 +349,10 @@ static void do_switch(void *data, uint16_t to_2g4) {
     (void)data;
     if (to_2g4 != 0U) {
         platform_config(PLATFORM_CFG_LL_DBG_FLAGS, 0x20);
-        switch_result = (int)ing2p4g_switch_to_2G4(&cfg);
+        switch_result = radio_hw_enter(&cfg);
     } else {
         platform_config(PLATFORM_CFG_LL_DBG_FLAGS, 0x10);
-        switch_result = (int)ing2p4g_switch_to_BLE();
+        switch_result = radio_hw_leave();
     }
     switch_done = true;
 }
@@ -245,7 +373,7 @@ static bool radio_switch(bool to_2g4) {
     return true;
 }
 
-/* The library needs the platform's BLE host thread (mode switches run on it,
+/* The radio driver needs the platform's BLE host thread (mode switches run on it,
  * its allocations need the controller) and the interrupt table. Bluetooth
  * may have started the host already. */
 static bool radio_init(void) {
@@ -261,7 +389,7 @@ static bool radio_init(void) {
     if (!gmk68_radio_ready()) {
         return false;
     }
-    vectors_install();
+    radio_hw_init();
     radio_ready = true;
     return true;
 }
@@ -269,9 +397,8 @@ static bool radio_init(void) {
 static void on_event(void) {
     bool entered;
 
-    ing2p4g_clear_event_int();
-    ev_status = (uint8_t)ing2p4g_get_rx_data(&ev_pkt);
-    /* Not a ChibiOS ISR: the library calls this from exception 28. */
+    ev_status = radio_hw_reply(&ev_pkt);
+    /* Not a ChibiOS ISR: the driver calls this from exception 28. */
     entered = ing916ForeignIsrEnter();
     chSysLockFromISR();
     chBSemSignalI(&ev_sem);
@@ -283,7 +410,8 @@ static void on_event(void) {
 static void set_freq(uint8_t idx) {
     freq_idx   = idx;
     STATS.freq = idx;
-    (void)ing2p4g_set_channel(freqs[idx]);
+    cfg.mhz    = freqs[idx];
+    radio_hw_set_mhz(freqs[idx]);
 }
 
 static void next_freq(void) {
@@ -291,11 +419,10 @@ static void next_freq(void) {
 }
 
 static void set_addr(uint32_t addr, uint8_t txpow) {
-    cfg.AccAddr = addr;
-    cfg.TXPOW   = txpow;
-    STATS.addr  = addr;
-    (void)ing2p4g_set_access_address(addr);
-    (void)ing2p4g_set_tx_power(txpow);
+    cfg.addr   = addr;
+    cfg.txpow  = txpow;
+    STATS.addr = addr;
+    radio_hw_set_addr(addr, txpow);
 }
 
 /*===========================================================================*/
@@ -368,7 +495,7 @@ static bool exchange(uint8_t *rx, uint8_t *rxn) {
     }
     STATS.frames++;
     chBSemReset(&ev_sem, true);
-    if (ing2p4g_start_2p4g_tx(n, tx_buf) != ING2P4G_SUCCESS) {
+    if (!radio_hw_send(n, tx_buf)) {
         STATS.start_errors++;
         if (++radio_fails >= RADIO_STUCK_FRAMES) {
             radio_stuck = true;
@@ -384,20 +511,20 @@ static bool exchange(uint8_t *rx, uint8_t *rxn) {
         return false;
     }
     radio_fails = 0U;
-    if (ev_status != (uint8_t)ING2P4G_SUCCESS) {
+    if (ev_status != 0U) {
         STATS.misses++;
         return false;
     }
     STATS.acks++;
     sn ^= 1U;
     has_pending = false;
-    if (ev_pkt.DataLen > 1U && nesn == ((ev_pkt.Data[0] >> 1) & 1U)) {
-        uint8_t len = (uint8_t)(ev_pkt.DataLen - 1U);
+    if (ev_pkt.len > 1U && nesn == ((ev_pkt.data[0] >> 1) & 1U)) {
+        uint8_t len = (uint8_t)(ev_pkt.len - 1U);
         nesn ^= 1U;
         if (len > MAX_PAYLOAD) {
             len = MAX_PAYLOAD;
         }
-        memcpy(rx, &ev_pkt.Data[1], len);
+        memcpy(rx, &ev_pkt.data[1], len);
         *rxn = len;
         STATS.replies++;
     }
@@ -442,12 +569,16 @@ static session_t run_search(void) {
     uint8_t              swept     = 0U;
 
     set_state(GMK68_LINK_SEARCHING);
+    if (bond != host_leds_bond) {
+        host_leds      = 0U;
+        host_leds_bond = bond;
+    }
     set_addr(bond, TXPOW_LINK);
     reset_sequence();
     set_pending(a6_01, sizeof a6_01);
     set_freq(0U);
     while (!interrupted()) {
-        if (bond != cfg.AccAddr) {
+        if (bond != cfg.addr) {
             return bond != 0U ? S_SEARCH : S_NO_BOND;
         }
         queue_clear();
@@ -467,6 +598,9 @@ static session_t run_search(void) {
         misses = 0U;
         swept  = 0U;
         locked = true;
+        if (rxn >= 2U && rx[0] == 0xa0) {
+            host_leds = rx[1];
+        }
         if (rxn >= 2U && rx[0] == 0xa6) {
             if (rx[1] == 0x03) {
                 return S_CONNECTED;
@@ -494,7 +628,7 @@ static session_t run_connected(void) {
     STATS.connects++;
     queue_resend_last();
     while (!interrupted()) {
-        if (bond != cfg.AccAddr) {
+        if (bond != cfg.addr) {
             return bond != 0U ? S_SEARCH : S_NO_BOND;
         }
         if (!has_pending) {
@@ -660,21 +794,11 @@ static THD_FUNCTION(link_thread, arg) {
             wait_events(TIME_MS2I(2000), false);
             continue;
         }
-        ing2p4g_set_irq_callback(ING2P4G_CB_EVENT, on_event);
-        cfg = (ING2P4G_Config_t){
-            .Mode          = MODE_MASTER,
-            .AccAddr       = bond != 0U ? bond : PAIR_ADDR,
-            .PHY           = LLE_PHY_1M,
-            .Channel       = freqs[0],
-            .TXPOW         = bond != 0U ? TXPOW_LINK : TXPOW_PAIR,
-            .WhiteEn       = 1,
-            .WhiteIdx      = 0,
-            .CRCInit       = CRC_INIT,
-            .TimeOut       = 60,
-            .RxPktIntEn    = 0,
-            .TxPktIntEn    = 0,
-            .AccMatchIntEn = 0,
-            .RxSyncWindow  = 0,
+        radio_hw_set_event(on_event);
+        cfg = (radio_cfg_t){
+            .addr  = bond != 0U ? bond : PAIR_ADDR,
+            .mhz   = freqs[0],
+            .txpow = bond != 0U ? TXPOW_LINK : TXPOW_PAIR,
         };
         if (!radio_switch(true)) {
             set_state(GMK68_LINK_ERROR);
@@ -690,8 +814,6 @@ static THD_FUNCTION(link_thread, arg) {
         if (radio_stuck) {
             STATS.restarts++;
             radio_stuck = false;
-        } else {
-            host_leds = 0U;
         }
     }
 }

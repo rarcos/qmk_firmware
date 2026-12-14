@@ -14,10 +14,13 @@ endif
 #     make zuoya/gmk68:default GMK68_BLUETOOTH=yes
 # It keeps its bonds in QMK's keyboard datablock (gmk68_store.h).
 #
-# 2.4 GHz with the stock dongle (gmk68_2p4g_link.c) runs on INGCHIPS's 2.4G
-# library, which has no licence and is not part of QMK: it is built only when
-# GMK68_2P4G_LIB_DIR names a local copy of the library's lib/ directory
-# (BLE_2P4G_Switch.lib and ing_2p4g.h, from
+# 2.4 GHz with the stock dongle (gmk68_2p4g_link.c) runs on the ChibiOS
+# port's open driver for INGCHIPS's proprietary 2.4 GHz mode
+# (ing916_2p4g.c):
+#     make zuoya/gmk68:default GMK68_2P4G=yes
+# or, for comparison, on INGCHIPS's 2.4G library, which has no licence and is
+# not part of QMK: when GMK68_2P4G_LIB_DIR names a local copy of the
+# library's lib/ directory (BLE_2P4G_Switch.lib and ing_2p4g.h, from
 # github.com/ingchips/ing_2_4g_ref_imp), e.g.
 #     make zuoya/gmk68:default GMK68_2P4G_LIB_DIR=/path/to/ing_2_4g_ref_imp/lib
 # The library's ing_2p4g.o is extracted into the build directory, its RAM code
@@ -34,12 +37,11 @@ ifneq ($(strip $(GMK68_2P4G_LIB_DIR)),)
     ifeq ($(wildcard $(GMK68_2P4G_LIB)),)
         $(error GMK68_2P4G_LIB_DIR: $(GMK68_2P4G_LIB) not found)
     endif
-    OPT_DEFS += -DGMK68_2P4G_ENABLE
-    SRC += gmk68_2p4g_link.c
+    GMK68_2P4G := yes
+    OPT_DEFS += -DGMK68_2P4G_CLOSED_LIB
     EXTRAINCDIRS += $(GMK68_2P4G_LIB_DIR)
     GMK68_2P4G_OBJ := $(BUILD_DIR)/ing2p4g/ing_2p4g.o
     EXTRALDFLAGS += $(GMK68_2P4G_OBJ)
-    GMK68_WIRELESS := yes
 
 $(GMK68_2P4G_OBJ): $(GMK68_2P4G_LIB)
 	@mkdir -p $(dir $@)
@@ -47,6 +49,12 @@ $(GMK68_2P4G_OBJ): $(GMK68_2P4G_LIB)
 	$(OBJCOPY) --rename-section .ram_code=.ramtext $@ $@
 
 $(BUILD_DIR)/$(TARGET).elf: $(GMK68_2P4G_OBJ)
+endif
+
+ifeq ($(strip $(GMK68_2P4G)), yes)
+    OPT_DEFS += -DGMK68_2P4G_ENABLE
+    SRC += gmk68_2p4g_link.c
+    GMK68_WIRELESS := yes
 endif
 
 # Wireless builds also get the battery level and power saving

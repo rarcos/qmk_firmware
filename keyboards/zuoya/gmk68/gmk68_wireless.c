@@ -37,6 +37,7 @@
 #include "usb_main.h"
 #include "suspend.h"
 #include "gmk68_wireless.h"
+#include "gmk68_power.h"
 #ifdef GMK68_2P4G_ENABLE
 #    include "gmk68_2p4g_link.h"
 #endif
@@ -340,10 +341,11 @@ static transport_t want_transport(void) {
             if (latched) {
                 return wireless_transport();
             }
-            /* Suspended after a host had configured the keyboard: a sleeping
-             * host (or unplugged, see usb_suspend()). Without a host the bus
-             * may look suspended too: that is no host. */
-            if (usb == USB_SUSPENDED && usb_seen) {
+            /* Suspended after a host had configured the keyboard, cable in:
+             * a sleeping host (or one that is gone, see usb_suspend()).
+             * Without a host the bus may look suspended too: that is no
+             * host. */
+            if (usb == USB_SUSPENDED && usb_seen && gmk68_power_vbus()) {
                 return T_USB;
             }
             return timer_elapsed32(boot_time) >= GMK68_WIRELESS_AUTO_DELAY_MS ? wireless_transport() : T_USB;
@@ -406,15 +408,23 @@ static void update_radios(void) {
 }
 
 /* QMK's USB suspend loop (NO_USB_STARTUP_CHECK is set in wireless builds,
- * so that it doesn't run while reports go elsewhere), with one change in
- * auto mode: USB can't tell an unplugged cable from a sleeping host, so a key
- * press that doesn't wake the host (no remote wake-up, or no wake-up within
- * GMK68_WIRELESS_UNPLUG_MS) counts as unplugged and moves to wireless. */
+ * so that it doesn't run while reports go elsewhere), with two changes:
+ *  - It runs with the cable in only (VBUS, GP30), and ends when it's pulled.
+ *    Without it, a remote wake-up still marks the bus active (the USB
+ *    driver doesn't wait for the host), the bus suspends again, and every
+ *    key press would turn the lights on and off.
+ *  - In auto mode, a key press that doesn't wake the host (no remote
+ *    wake-up, or no wake-up within GMK68_WIRELESS_UNPLUG_MS) counts as no
+ *    host and moves to wireless: a charger, or a host that is off. */
 static void usb_suspend(void) {
     bool     tried    = false;
     uint32_t tried_at = 0;
 
     while (USB_DRIVER.state == USB_SUSPENDED) {
+        if (!gmk68_power_vbus()) {
+            suspend_wakeup_init();
+            return;
+        }
         suspend_power_down();
         if (!suspend_wakeup_condition()) {
             continue;
@@ -656,7 +666,7 @@ void gmk68_wireless_task(void) {
         usb_seen = true;
     }
     set_transport(want_transport());
-    if (active == T_USB && USB_DRIVER.state == USB_SUSPENDED && (usb_seen || mode == MODE_USB)) {
+    if (active == T_USB && USB_DRIVER.state == USB_SUSPENDED && gmk68_power_vbus() && (usb_seen || mode == MODE_USB)) {
         usb_suspend();
         set_transport(want_transport());
     }

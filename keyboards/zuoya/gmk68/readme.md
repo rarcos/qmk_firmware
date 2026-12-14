@@ -93,14 +93,16 @@ backup over SWD with `swd_flash.py restore`: see [RECOVERY.md](https://github.co
   each enabled separately:
 
       make zuoya/gmk68:default GMK68_BLUETOOTH=yes
-      make zuoya/gmk68:default GMK68_2P4G_LIB_DIR=/path/to/ing_2_4g_ref_imp/lib
+      make zuoya/gmk68:default GMK68_2P4G=yes
 
   Bluetooth uses the BLE host in the chip's platform binary through the SDK's headers, no closed library; it is a
   HID-over-GATT keyboard (keys, media and system keys, mouse keys, Caps Lock state from the host) with three host
-  slots, pairing with LE Legacy "Just Works" (the platform has no LE Secure Connections). 2.4 GHz uses INGCHIPS's
-  2.4G library, which has no licence and is not part of QMK: the build includes it only when `GMK68_2P4G_LIB_DIR`
-  names a local copy of its `lib/` directory (`BLE_2P4G_Switch.lib` and `ing_2p4g.h`, from
-  [ingchips/ing_2_4g_ref_imp](https://github.com/ingchips/ing_2_4g_ref_imp)). Both can be built together.
+  slots, pairing with LE Legacy "Just Works" (the platform has no LE Secure Connections). 2.4 GHz uses the ChibiOS
+  port's open driver for INGCHIPS's proprietary 2.4 GHz mode (`ing916_2p4g.c`, described in the port's
+  `docs/ING916_2P4G.md`). For comparison it can still be built on INGCHIPS's 2.4G library instead, which has no
+  licence and is not part of QMK: `GMK68_2P4G_LIB_DIR=/path/to/ing_2_4g_ref_imp/lib` names a local copy of its `lib/`
+  directory (`BLE_2P4G_Switch.lib` and `ing_2p4g.h`, from
+  [ingchips/ing_2_4g_ref_imp](https://github.com/ingchips/ing_2_4g_ref_imp)). Both modes can be built together.
 
   Reports go over USB while a host has configured the keyboard, and over the last wireless mode chosen when no USB
   host shows up within 5 s of power-up, or when USB is suspended and a key press doesn't wake it (unplugged).

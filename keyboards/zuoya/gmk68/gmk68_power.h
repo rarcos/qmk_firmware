@@ -29,6 +29,9 @@ void gmk68_power_indicators(void);
 /* USB power is there (the charger's input). */
 bool gmk68_power_usb_powered(void);
 
+/* The USB cable's VBUS is there (GP30), host or charger. */
+bool gmk68_power_vbus(void);
+
 /* 0-100, or GMK68_BATTERY_UNKNOWN before the first measurement. */
 uint8_t             gmk68_battery_level(void);
 gmk68_charge_t      gmk68_battery_charge(void);
@@ -63,6 +66,12 @@ enum {
     GMK68_PWR_ST_HOST_QUEUES_CREATED,
     GMK68_PWR_ST_MAIN_LOOPS, /* QMK main loop iterations (housekeeping) */
     GMK68_PWR_ST_UPTIME_MS,
+    GMK68_PWR_ST_LL_HEAP_FREE, /* the BLE controller heap's free bytes */
+    GMK68_PWR_ST_2P4G_ENTERS,  /* the port's 2.4 GHz driver (ing916_2p4g_get_stats()) */
+    GMK68_PWR_ST_2P4G_LEAVES,
+    GMK68_PWR_ST_2P4G_ALLOC_FAILS,
+    GMK68_PWR_ST_2P4G_HEAP_AT_ENTER,
+    GMK68_PWR_ST_2P4G_HEAP_AT_LEAVE,
     GMK68_PWR_ST_COUNT,
 };
 
