@@ -65,5 +65,5 @@ endif
 # the keyboard, wireless.md).
 ifeq ($(strip $(GMK68_WIRELESS)), yes)
     OPT_DEFS += -DGMK68_WIRELESS_ENABLE -DNO_USB_STARTUP_CHECK -DING916_BLE_HOST_IDLE_TICKS=16U
-    SRC += gmk68_wireless.c gmk68_radio.c gmk68_power.c gmk68_adc.c
+    SRC += gmk68_wireless.c gmk68_radio.c gmk68_power.c
 endif

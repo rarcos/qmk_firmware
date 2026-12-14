@@ -31,9 +31,8 @@
 #include "quantum.h"
 #include "usb_main.h"
 #include "ch.h"
+#include "hal.h"
 #include "platform_api.h"
-#include "peripheral_adc.h"
-#include "peripheral_sysctrl.h"
 #include "ing916_gen_os.h"
 #include "ll_api.h"
 #if defined(GMK68_2P4G_ENABLE) && !defined(GMK68_2P4G_CLOSED_LIB)
@@ -65,8 +64,9 @@
 
 #define USB_POWER_PIN GP30
 #define CHARGE_PIN GP23
-#define ADC_BATTERY_CH ADC_CH_4
+#define ADC_BATTERY_CH 4U
 #define ADC_SAMPLES 15U
+#define ADC_LOOP_DELAY 0x49bU /* ADC clocks between samples, as the stock firmware */
 #define ADC_TIMEOUT_US 4000U
 
 /* Fn + B, by matrix position, and the number row's keys 1-0. */
@@ -79,9 +79,16 @@
 #    define GMK68_POWER_FN_LAYER 1
 #endif
 
-int gmk68_adc_factory_ready(void); /* gmk68_adc.c */
-
-static SADC_ftCali_t       adc_cali;
+static const ADCConfig adc_cfg = {.clkdiv = 0U}; /* the port's default, 4, as the stock firmware */
+static const ADCConversionGroup adc_battery = {
+    .circular     = false,
+    .num_channels = 1U,
+    .end_cb       = NULL,
+    .error_cb     = NULL,
+    .channels     = 1U << ADC_BATTERY_CH,
+    .loop_delay   = ADC_LOOP_DELAY,
+};
+static adcsample_t         adc_samples[ADC_SAMPLES];
 static bool                adc_ready;
 static uint8_t             adc_flags;
 static uint16_t            adc_raw;
@@ -102,15 +109,11 @@ static bool                battery_key_held;
 /*===========================================================================*/
 
 static void adc_init(void) {
-    /* As the stock firmware sets the ADC up (battery_adc_init). */
-    SYSCTRL_ClearClkGate(SYSCTRL_ITEM_APB_ADC);
-    SYSCTRL_SetAdcClkDiv(4);
-    SYSCTRL_ReleaseBlock(SYSCTRL_ITEM_APB_ADC);
-    ADC_Reset();
-    ADC_ftInitCali(&adc_cali);
-    ADC_Calibration(SINGLE_END_MODE);
-    ADC_VrefCalibration();
-    if (gmk68_adc_factory_ready()) {
+    /* The port's ADC driver calibrates as the stock firmware does
+     * (battery_adc_init), with the chip's factory data when there is a valid
+     * copy; it never writes that data. */
+    adcStart(&ADCD1, &adc_cfg);
+    if (ing916AdcFactoryReady()) {
         adc_flags |= 1U;
     }
     adc_ready = true;
@@ -131,32 +134,22 @@ static uint16_t median(uint16_t *v, unsigned n) {
 
 /* Battery voltage in mV, 0 if the ADC didn't answer. */
 static uint16_t measure_mv(void) {
-    uint16_t samples[ADC_SAMPLES];
-    unsigned n  = 0;
     uint32_t t0 = (uint32_t)platform_get_us_time();
     float    v;
 
-    ADC_ConvCfg(CONTINUES_MODE, PGA_PARA_0, 0, ADC_BATTERY_CH, ADC_SAMPLES, 0, SINGLE_END_MODE, 0x49b);
-    ADC_Start(1);
-    while (!ADC_GetIntStatus()) {
+    /* Started and polled rather than adcConvert(), so that an ADC that never
+     * finishes can't hold up the keyboard: about 2 ms normally. */
+    adcStartConversion(&ADCD1, &adc_battery, adc_samples, ADC_SAMPLES);
+    while (ADCD1.state == ADC_ACTIVE) {
         if ((uint32_t)platform_get_us_time() - t0 > ADC_TIMEOUT_US) {
-            break;
+            adcStopConversion(&ADCD1);
+            adc_flags |= 4U;
+            return 0;
         }
     }
-    ADC_Start(0);
-    ADC_EnableChannel(ADC_BATTERY_CH, 0);
-    ADC_IntEnable(0);
-    while (!ADC_GetFifoEmpty() && n < ADC_SAMPLES) {
-        samples[n++] = ADC_ReadChannelData(ADC_BATTERY_CH);
-    }
-    ADC_ClrFifo();
-    if (n < ADC_SAMPLES / 2U + 1U) {
-        adc_flags |= 4U;
-        return 0;
-    }
     adc_flags &= (uint8_t)~4U;
-    adc_raw = median(samples, n);
-    v       = ADC_GetVol(adc_raw);
+    adc_raw = median(adc_samples, ADC_SAMPLES);
+    v       = adcING916ToVolts(adc_raw);
     if (v > 0.1f) {
         adc_flags |= 2U;
         return (uint16_t)(v * 2000.0f);

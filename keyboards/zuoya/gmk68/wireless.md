@@ -489,7 +489,7 @@ then set it back to 1 and write 1 to the bootloader device's `authorized`. Used 
 
 ## Battery and power saving (2026-12-11)
 
-In the wireless builds, `gmk68_power.c` (with `gmk68_adc.c`). Tested on the keyboard on 2026-12-11 (results at the
+In the wireless builds, `gmk68_power.c`. Tested on the keyboard on 2026-12-11 (results at the
 end of this section).
 
 **Battery level:** measured as the stock firmware does (`decompiled/src/app_keyboard_power.c`): the battery
@@ -498,12 +498,13 @@ times 2. 3.1 V reads 0 % and 4.1 V 100 %, linear in between (as stock). The repo
 and only up on USB power, 1 % per measurement (one every 20 s, the first 1 s after start-up), so the load and the
 charging current don't make it jump; the charger's status pin reading "done" with the level at 99 % or more sets
 100 %. GPIO30 is high with USB power (the charger's input, read with no pull), GPIO23 is the charger's status (pulled
-up, low once charged). The ADC driver is the SDK's (`peripheral_adc.c`, now vendored by the port), set up as stock:
-clock divider 4, `ADC_Calibration(SINGLE_END_MODE)`, `ADC_VrefCalibration()`, the factory calibration through
-`ADC_ftInitCali()` with a static table (the SDK's `ADC_ftInit()` uses `calloc`). One change: the SDK's factory data
-getters (eflash.c) rewrite the factory data sector at 0x02001000 when they don't find a valid copy there, and the
-keyboard must never write that; `gmk68_adc.c` compiles the driver with read-only getters. Without the copy (the stock
-firmware made one, so it should be there), the driver reads the calibration words in the flash security area, and
+up, low once charged). The ADC is read through the ChibiOS port's ADC driver (ADCD1, enabled for the wireless
+builds in `halconf.h` and `mcuconf.h`), which sets it up as stock: clock divider 4, the SDK's
+`ADC_Calibration(SINGLE_END_MODE)` and `ADC_VrefCalibration()`, the factory calibration with a static table, and the
+SDK's factory data getters replaced by read-only ones (the SDK's rewrite the factory data sector at 0x02001000 when
+they don't find a valid copy there, and the keyboard must never write that). A measurement is started and polled, and
+given up after 4 ms. Until 2026-12-14 the keyboard did this itself, with the SDK's driver compiled in `gmk68_adc.c`.
+Without the copy (the stock firmware made one, so it should be there), the driver reads the calibration words in the flash security area, and
 failing that the level uses a nominal 3.3 V reference (`via_test.py power` shows which: ADC flags).
 
 **Where the level shows:**
