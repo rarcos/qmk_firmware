@@ -81,7 +81,8 @@ Flash with [SonixFlasherC](https://github.com/SonixQMK/SonixFlasherC):
 
 Going back to the stock firmware works (tested). The stock v1.09 image is not distributed here; it is
 embedded in the vendor's flashing tool, which ships in the "Kisnt KN85 Retro Beige Driver 1.0.3.0"
-installer:
+installer. The installer can be downloaded from Kisnt's download page,
+<https://www.kisnt.cn/downloads_driver.html> (the **KN85 Driver** file).
 
 1. Unpack the installer with [innoextract](https://constexpr.org/innoextract/). The flashing tool is
    `app/firmware/JX25176_…_HFD64KC200_V1.09_20251030_0x4C4A.exe`.
