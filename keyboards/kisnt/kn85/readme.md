@@ -77,9 +77,28 @@ Flash with [SonixFlasherC](https://github.com/SonixQMK/SonixFlasherC):
 
     sonixflasher -v 0c45/7040 -f kisnt_kn85_default.bin
 
-## Stock firmware
+## Restoring the stock firmware
 
-There is currently **no way back to the stock firmware**. The stock v1.09 image extracted from the
-vendor updater flashes and verifies, and wireless then works, but the keyboard fails to enumerate
-over USB. The vendor updater expects a different image checksum (`0x4C4A`), so the extracted image
-is probably not exactly what it writes.
+Going back to the stock firmware works (tested). The stock v1.09 image is not distributed here; it is
+embedded in the vendor's flashing tool, which ships in the "Kisnt KN85 Retro Beige Driver 1.0.3.0"
+installer:
+
+1. Unpack the installer with [innoextract](https://constexpr.org/innoextract/). The flashing tool is
+   `app/firmware/JX25176_…_HFD64KC200_V1.09_20251030_0x4C4A.exe`.
+2. The firmware is that tool's 64 KiB Windows resource `RCDATA/4000`, for example:
+
+       7z x -tPE JX25176_*.exe .rsrc/0/RCDATA/4000
+
+3. Check the image before flashing: SHA-256
+   `e5868d076e8b8c1f7e4d672d5a7b48c1a500e30748350907a3225c6b7cb41f86`, Sonix checksum `0x4C4A`
+   (the tool's file name ends with it). An earlier attempt used an image that an extraction tool had
+   silently corrupted (an x86 "call optimisation" filter rewrote 18 bytes): it flashed and verified,
+   but the keyboard then failed to work over USB.
+4. Put the keyboard in the bootloader (**Fn + Esc**) and flash it:
+
+       sonixflasher -v 0c45/7040 -f kn85_stock_v1.09.bin
+
+To go from stock back to QMK, no bootloader key is needed: the stock firmware switches to its
+flashing mode on request:
+
+    sonixflasher -v 05ac/024f -r hfd -f kisnt_kn85_via.bin
